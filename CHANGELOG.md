@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `foreign_key_without_index` accepts a partial index whose predicate is
+  `IS NOT NULL` on the foreign key's columns (`WHERE customer_id IS NOT
+  NULL`): every lookup the foreign key makes implies that predicate, so the
+  planner uses the index. Three of Saleor's four findings were such indexes.
+- `nullable_unique_column` skips a nullable column whose NULL rows another
+  unique index keeps unique: `UNIQUE (country, tax_class_id)` next to a
+  unique index on `(country) WHERE tax_class_id IS NULL`, the usual fix
+  before `NULLS NOT DISTINCT` (found in Saleor).
 - The configuration docs said every check but `btree_index_on_array` runs
   by default; `timestamp_without_time_zone` is off by default too.
 

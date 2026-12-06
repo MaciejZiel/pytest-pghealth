@@ -9,6 +9,11 @@
 -- optional unique value (many NULLs, no repeated non-NULL values) is usually
 -- intended. Indexes created with NULLS NOT DISTINCT (PostgreSQL 15+) and
 -- partial indexes whose predicate names the column are skipped as well.
+-- So is a column whose NULLs another unique index takes care of: with
+-- UNIQUE (country, tax_class_id), a unique index on (country)
+-- WHERE tax_class_id IS NULL keeps the rows with NULL there unique too
+-- (the usual way to do it before NULLS NOT DISTINCT). That index must have
+-- only NOT NULL key columns, or be NULLS NOT DISTINCT.
 select
     nsp.nspname::text as schema_name,
     tbl.relname::text as table_name,
@@ -39,6 +44,32 @@ where
         /* the column name as a whole word: "id" does not match "tenant_id" */
         pg_get_expr(pi.indpred, pi.indrelid) !~
             ('\m' || regexp_replace(a.attname, '([^[:alnum:]_])', '\\\1', 'g') || '\M')
+    ) and
+    not exists (
+        /* a unique index on some of the other columns, for the rows where
+           this one is NULL */
+        select 1
+        from pg_catalog.pg_index other
+        where
+            other.indrelid = pi.indrelid and
+            other.indexrelid <> pi.indexrelid and
+            other.indisunique and
+            other.indisvalid and
+            other.indexprs is null and
+            pg_get_expr(other.indpred, other.indrelid) = '(' || quote_ident(a.attname) || ' IS NULL)' and
+            (string_to_array(other.indkey::text, ' ')::int2[])[1:other.indnkeyatts] <@
+                (string_to_array(pi.indkey::text, ' ')::int2[])[1:pi.indnkeyatts] and
+            not a.attnum = any((string_to_array(other.indkey::text, ' ')::int2[])[1:other.indnkeyatts]) and
+            (
+                {other_nulls_not_distinct} or
+                not exists (
+                    select 1 from pg_catalog.pg_attribute oa
+                    where
+                        oa.attrelid = other.indrelid and
+                        oa.attnum = any((string_to_array(other.indkey::text, ' ')::int2[])[1:other.indnkeyatts]) and
+                        not oa.attnotnull
+                )
+            )
     ) and
     {schema_filter} and
     not exists (
