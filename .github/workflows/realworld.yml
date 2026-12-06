@@ -1,8 +1,8 @@
 name: Real projects
 
 # Runs every check against the migrated schemas of open-source projects
-# (docs/real-projects.md). Manual or from realworld/* branches only: the
-# repository is private and Actions minutes are limited.
+# (docs/real-projects.md). Manual or from realworld/* branches only: each
+# project takes minutes to install and migrate.
 on:
   workflow_dispatch:
   push:

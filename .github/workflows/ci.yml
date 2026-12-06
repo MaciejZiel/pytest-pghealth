@@ -8,9 +8,7 @@ on:
 permissions:
   contents: read
 
-# The repository is private, so Actions minutes are limited: a new push to a
-# pull request cancels the run for its previous head, and the matrix is
-# small (PostgreSQL 14 and 18 on the oldest Python, 18 on the newest).
+# A new push to a pull request cancels the run for its previous head.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -40,8 +38,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # every supported PostgreSQL on the oldest Python
           - { python: "3.11", postgres: "14" }
+          - { python: "3.11", postgres: "15" }
+          - { python: "3.11", postgres: "16" }
+          - { python: "3.11", postgres: "17" }
           - { python: "3.11", postgres: "18" }
+          # every newer Python on the newest PostgreSQL
+          - { python: "3.12", postgres: "18" }
+          - { python: "3.13", postgres: "18" }
+          - { python: "3.14", postgres: "18" }
           - { python: "3.15", postgres: "18" }
     services:
       postgres:
@@ -63,6 +69,33 @@ jobs:
       # coverage run (not --cov) so the module-level lines of the entry-point plugin count
       - run: uv run --no-sync coverage run -m pytest -ra
       - run: uv run --no-sync coverage report
+
+  # The built wheel and sdist, installed without the dev dependencies: the
+  # SQL files are package data, the command and the pytest plugin are entry
+  # points, and none of that is covered by tests run from the checkout.
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          python-version: "3.13"
+      - run: uv build
+      - name: Install each artifact in a clean environment and use it
+        run: |
+          set -euxo pipefail
+          for dist in dist/*.whl dist/*.tar.gz; do
+            rm -rf "$RUNNER_TEMP/venv"
+            uv venv -q "$RUNNER_TEMP/venv"
+            uv pip install -q --python "$RUNNER_TEMP/venv" "$dist"
+            cd "$RUNNER_TEMP"
+            "$RUNNER_TEMP/venv/bin/pghealth" --version
+            "$RUNNER_TEMP/venv/bin/pghealth" --no-config --list-checks
+            "$RUNNER_TEMP/venv/bin/pytest" -p no:cacheprovider --pghealth-list-checks
+            "$RUNNER_TEMP/venv/bin/python" -I -c "from pytest_pghealth.checks import CHECKS; [c.sql() for c in CHECKS.values()]; print(len(CHECKS), 'checks')"
+            cd "$GITHUB_WORKSPACE"
+          done
 
   # pytest-django: the session check finds the Django test database itself.
   # psycopg (LGPL) is installed here only, for Django's PostgreSQL backend.
