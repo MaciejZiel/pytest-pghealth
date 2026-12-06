@@ -1,8 +1,9 @@
 """Running the checks against a database.
 
-A target is whatever the test suite already has: a database URL, a
-SQLAlchemy engine, connection or session (sync or async engine), a Django
-connection, or a DB-API connection (psycopg, psycopg2, pg8000).
+A target is whatever the test suite already has: a database URL (a string
+or a SQLAlchemy ``URL``), a SQLAlchemy engine, connection or session (sync
+or async), a Django connection, or a DB-API connection (psycopg, psycopg2,
+pg8000).
 """
 
 from __future__ import annotations
@@ -186,21 +187,33 @@ def _has_module(name: str) -> bool:
 def _sqlalchemy_types() -> dict[str, Any] | None:
     if not _has_module("sqlalchemy"):
         return None
-    from sqlalchemy.engine import Connection, Engine
+    from sqlalchemy.engine import URL, Connection, Engine
     from sqlalchemy.orm import Session
 
     types: dict[str, Any] = {
+        "url": URL,
         "engine": Engine,
         "connection": Connection,
         "session": Session,
     }
     try:
-        from sqlalchemy.ext.asyncio import AsyncEngine
+        from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
     except ImportError:  # pragma: no cover - present in every SQLAlchemy 2
         pass
     else:
-        types["async_engine"] = AsyncEngine
+        types["async"] = (AsyncEngine, AsyncConnection, AsyncSession)
     return types
+
+
+def _async_sync_engine(target: Any) -> Any:
+    """The synchronous ``Engine`` behind an async engine, connection or session."""
+    if hasattr(target, "sync_session"):  # AsyncSession
+        if target.bind is None:
+            # bound per mapper or table (binds=): the default bind, or an
+            # error that says there is none
+            return target.sync_session.get_bind().engine
+        target = target.bind  # an AsyncEngine or an AsyncConnection
+    return target.sync_engine
 
 
 _ASYNC_DRIVERS = {"asyncpg", "psycopg_async", "aiopg"}
@@ -227,12 +240,18 @@ def connect(target: Any) -> Iterator[Fetch]:
 
     sqlalchemy = _sqlalchemy_types()
     if sqlalchemy is not None:
-        if "async_engine" in sqlalchemy and isinstance(
-            target, sqlalchemy["async_engine"]
-        ):
-            _require_postgresql(target.dialect.name)
+        if isinstance(target, sqlalchemy["url"]):
+            with _connect_url(target.render_as_string(hide_password=False)) as fetch:
+                yield fetch
+            return
+        if "async" in sqlalchemy and isinstance(target, sqlalchemy["async"]):
+            # an async engine, connection or session cannot be used from
+            # synchronous code: the checks open a connection of their own to
+            # the same URL, through a synchronous driver
+            engine = _async_sync_engine(target)
+            _require_postgresql(engine.dialect.name)
             with _connect_url(
-                target.url.render_as_string(hide_password=False)
+                engine.url.render_as_string(hide_password=False)
             ) as fetch:
                 yield fetch
             return
@@ -264,8 +283,8 @@ def connect(target: Any) -> Iterator[Fetch]:
 
     raise TypeError(
         f"cannot run pghealth checks on {type(target).__name__}: pass a database URL, "
-        "a SQLAlchemy engine, connection or session, a Django connection, "
-        "or a DB-API connection"
+        "a SQLAlchemy engine, connection or session (sync or async), a Django "
+        "connection, or a DB-API connection"
     )
 
 

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `run_checks`, the `pghealth` fixture and `pghealth_session.register`
+  accept a SQLAlchemy `URL` object, `AsyncConnection` and `AsyncSession`,
+  besides the `AsyncEngine` they took already; the checks connect to the
+  same URL through a synchronous driver.
+
 - Three checks ported from pg-index-health-sql, on by default:
   `nullable_foreign_key_column` (foreign keys with two or more nullable
   columns under the default `MATCH SIMPLE`, which skips the check of a row

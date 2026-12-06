@@ -133,6 +133,51 @@ def test_async_url_gets_a_sync_driver(monkeypatch):
         run_checks("postgresql+asyncpg://u:p@db/app")
 
 
+def test_sqlalchemy_url_and_async_targets_connect_by_url(monkeypatch):
+    sqlalchemy = pytest.importorskip("sqlalchemy")
+    pytest.importorskip("asyncpg")
+    from contextlib import contextmanager
+
+    from sqlalchemy.ext.asyncio import (
+        AsyncConnection,
+        AsyncSession,
+        create_async_engine,
+    )
+
+    from pytest_pghealth import runner
+
+    seen = []
+
+    @contextmanager
+    def fake_connect(url):
+        seen.append(url)
+        yield runner._dbapi_fetch(FakeConnection())
+
+    monkeypatch.setattr(runner, "_connect_url", fake_connect)
+    url = sqlalchemy.engine.make_url("postgresql+asyncpg://u:p%40ss@db/app")
+    engine = create_async_engine(url)
+    try:
+        # nothing here connects: the async objects only give their URL
+        for target in (url, engine, AsyncConnection(engine), AsyncSession(engine)):
+            assert run_checks(target).ok
+    finally:
+        engine.sync_engine.dispose()
+    # the password is kept (and escaped); the async driver is swapped later
+    assert seen == ["postgresql+asyncpg://u:p%40ss@db/app"] * 4
+
+
+def test_async_sqlite_is_rejected():
+    pytest.importorskip("sqlalchemy")
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    try:
+        engine = create_async_engine("sqlite+aiosqlite://")
+    except ImportError:
+        pytest.skip("aiosqlite is not installed")
+    with pytest.raises(TypeError, match="need PostgreSQL, not sqlite"):
+        run_checks(engine)
+
+
 def test_overrides_are_validated():
     with pytest.raises(ConfigError, match="between 0 and 100"):
         run_checks(FakeConnection(), sequence_remaining_percent=150)

@@ -72,8 +72,8 @@ through SQLAlchemy); it does not install one. PostgreSQL 14 to 18 are tested.
 ### A test that checks the schema
 
 The `pghealth` fixture takes whatever your suite already has: a SQLAlchemy
-engine, connection or session (async engines too), a Django connection, a
-DB-API connection or a URL.
+engine, connection or session (sync or async), a Django connection, a
+DB-API connection or a URL (a string or a SQLAlchemy `URL`).
 
 ```python
 def test_schema_is_healthy(pghealth, engine):

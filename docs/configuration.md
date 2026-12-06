@@ -213,11 +213,18 @@ report.errors  # list of CheckError(check, error): a query that failed
 print(report.format())
 ```
 
-`run_checks` accepts a URL, a SQLAlchemy `Engine`, `Connection`, `Session` or
-`AsyncEngine` (checked through a synchronous driver: psycopg, psycopg2 or
-pg8000), a Django connection, or any DB-API connection. It only reads the
-catalog; on a connection you pass in, it runs in whatever transaction that
-connection has open, and wraps each check in a savepoint, so a check that
-fails (for example on a privilege) leaves that transaction usable. A URL
-with an async driver (`postgresql+asyncpg://`) is checked through a
-synchronous one.
+`run_checks` accepts a URL (a string or a SQLAlchemy `URL`), a SQLAlchemy
+`Engine`, `Connection` or `Session`, a SQLAlchemy `AsyncEngine`,
+`AsyncConnection` or `AsyncSession`, a Django connection, or any DB-API
+connection. It only reads the catalog; on a connection you pass in, it runs
+in whatever transaction that connection has open, and wraps each check in a
+savepoint, so a check that fails (for example on a privilege) leaves that
+transaction usable.
+
+Async objects cannot be used from the synchronous checks, so for an
+`AsyncEngine`, `AsyncConnection` or `AsyncSession` the checks open a
+connection of their own to the same URL, through a synchronous driver
+(psycopg, psycopg2, or pg8000 with SQLAlchemy). That connection sees what
+is committed: a schema created inside the async connection's open
+transaction is not there yet. A URL with an async driver
+(`postgresql+asyncpg://`) is checked the same way.
