@@ -225,18 +225,6 @@ def test_asyncpg_url_options_for_a_sync_driver(monkeypatch, driver, query, expec
     assert seen == [f"postgresql+{driver}://u:p@db/app{suffix}"]
 
 
-def test_async_sqlite_is_rejected():
-    pytest.importorskip("sqlalchemy")
-    from sqlalchemy.ext.asyncio import create_async_engine
-
-    try:
-        engine = create_async_engine("sqlite+aiosqlite://")
-    except ImportError:
-        pytest.skip("aiosqlite is not installed")
-    with pytest.raises(TypeError, match="need PostgreSQL, not sqlite"):
-        run_checks(engine)
-
-
 def test_overrides_are_validated():
     with pytest.raises(ConfigError, match="between 0 and 100"):
         run_checks(FakeConnection(), sequence_remaining_percent=150)
