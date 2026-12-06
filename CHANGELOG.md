@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
 ### Added
 
 - A baseline file of accepted findings, for adopting the checks on a schema
@@ -33,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Real projects](docs/real-projects.md): Airflow 3.4.0, MLflow 3.18.0 and
   Saleor 3.23.51 join the trials (seven projects, 551 findings, none a
   false positive with 0.4.0), and the workflow keeps each migrated schema.
+- CI tests every supported PostgreSQL, 14 to 18 (only 14 and 18 before),
+  Python 3.11 to 3.15, and the built wheel and sdist installed on their own.
 
 ### Fixed
 
@@ -139,7 +143,8 @@ The first release.
   schemas, ignores with a required reason, the sequence threshold, and a JSON
   report (`--pghealth-json`).
 
-[Unreleased]: https://github.com/MaciejZiel/pytest-pghealth/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/MaciejZiel/pytest-pghealth/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/MaciejZiel/pytest-pghealth/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/MaciejZiel/pytest-pghealth/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/MaciejZiel/pytest-pghealth/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/MaciejZiel/pytest-pghealth/releases/tag/v0.1.0

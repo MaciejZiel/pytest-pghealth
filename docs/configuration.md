@@ -232,7 +232,7 @@ to the directory pytest was started in; missing directories are created:
 {
   "format": 1,
   "tool": "pytest-pghealth",
-  "tool_version": "0.3.0",
+  "tool_version": "0.4.0",
   "server_version": "18.1",
   "schemas": null,
   "checks": ["foreign_key_without_index", "..."],

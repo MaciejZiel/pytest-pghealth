@@ -222,7 +222,7 @@ Before 0.4.0, four more findings were false positives:
 
 ### Wagtail
 
-With 0.3.0 nothing is reported: the new site's own app (`home`) has no
+With 0.3.0 and 0.4.0 nothing is reported: the new site's own app (`home`) has no
 problem, and all 69 findings of 0.2.0 are on tables of Wagtail,
 `django.contrib` and django-taggit, now skipped as framework-owned. They
 were, with 0.2.0:
