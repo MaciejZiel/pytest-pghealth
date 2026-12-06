@@ -54,6 +54,11 @@ def run_with(fetch: Fetch, settings: Settings) -> Report:
             if int(version["version_num"]) >= 150000
             else "false"
         ),
+        "{other_nulls_not_distinct}": (
+            "other.indnullsnotdistinct"
+            if int(version["version_num"]) >= 150000
+            else "false"
+        ),
         # NOT ENFORCED foreign keys (PostgreSQL 18+) check nothing
         "{constraint_enforced}": (
             "c.conenforced" if int(version["version_num"]) >= 180000 else "true"

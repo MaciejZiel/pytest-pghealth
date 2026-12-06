@@ -27,10 +27,15 @@ constraint) but never the referencing side. Without that index, deleting or
 updating the key of a parent row scans the whole child table, once per row,
 while holding locks; joins from parent to child cannot use an index either.
 
-**Does not count:** a partial index (it cannot serve every lookup), an
-invalid index, an index whose leading column is something else
-(`(created_at, customer_id)` does not help a lookup by `customer_id`), and
-columns that are only in `INCLUDE`.
+**Does not count:** an invalid index, an index whose leading column is
+something else (`(created_at, customer_id)` does not help a lookup by
+`customer_id`), columns that are only in `INCLUDE`, and a partial index
+(it cannot serve every lookup), except one whose predicate is only
+`IS NOT NULL` on the foreign key's columns: `CREATE INDEX ON orders
+(customer_id) WHERE customer_id IS NOT NULL` indexes an optional foreign
+key without its NULL rows. Every lookup a foreign key makes compares its
+columns with `=`, which implies they are not NULL, so the planner can use
+that index for all of them.
 
 **Fix:** `CREATE INDEX CONCURRENTLY ON <table> (<columns>);` The index is
 unnamed, so PostgreSQL picks a free name such as `<table>_<column>_idx`;
@@ -160,6 +165,12 @@ constraint was meant to say.
 many NULLs is usually intended), indexes created with `NULLS NOT DISTINCT`
 (PostgreSQL 15+), and partial indexes whose predicate names the column
 (`WHERE tenant_id IS NOT NULL`; the name must appear as a whole word).
+A nullable column is also skipped when another unique index keeps its
+NULL rows unique: with `UNIQUE (country, tax_class_id)`, a unique index on
+`(country) WHERE tax_class_id IS NULL`, the usual fix before `NULLS NOT
+DISTINCT`. That index's key columns must be among the constraint's (not
+the nullable one) and `NOT NULL`, or the index `NULLS NOT DISTINCT`; its
+predicate must be exactly `<column> IS NULL`.
 
 **Fix:** `ALTER TABLE <table> ALTER COLUMN <column> SET NOT NULL;`, or on
 PostgreSQL 15+ recreate the constraint with `UNIQUE NULLS NOT DISTINCT`.
