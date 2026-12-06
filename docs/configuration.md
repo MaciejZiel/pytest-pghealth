@@ -22,6 +22,7 @@ usage error.
 | `json` | path | none | `--pghealth-json PATH` |
 | `ignore` | array of tables | none | |
 | `ignore_framework_tables` | bool, or list of package names | `true` | |
+| `baseline` | path, relative to `pyproject.toml` | none | `--pghealth-baseline PATH`, `--pghealth-update-baseline` |
 
 `--pghealth-enable` and `--pghealth-disable` add to the lists in the file.
 
@@ -115,6 +116,60 @@ matches a table of your own called `auth_tokens`.
 An ignore in `pyproject.toml` is checked before the built-in framework
 list, so its reason is the one reported.
 
+## Baseline
+
+A schema that has grown for years can have hundreds of findings on the
+first run: Saleor has 202, NetBox 208 (see [real projects](real-projects.md)).
+Rather than fix them all or write an ignore for each before turning the
+checks on, write them to a baseline file and fail only on new findings:
+
+```toml
+[tool.pghealth]
+session = true
+baseline = "pghealth-baseline.json"   # relative to this pyproject.toml
+```
+
+```bash
+pytest --pghealth-update-baseline       # runs the tests, writes every finding to the baseline
+git add pghealth-baseline.json
+```
+
+From then on, a finding listed in the baseline is reported as ignored
+(reason "in the baseline", source the file), and any other finding fails
+the run as before. The file lists one finding per line, sorted, as its
+check and target:
+
+```json
+{
+  "format": 1,
+  "tool": "pytest-pghealth",
+  "findings": [
+    {"check": "foreign_key_without_index", "target": "public.item.item_owner_id_fkey"},
+    {"check": "overlapping_index", "target": "public.log.ix_log__flow_run_id"}
+  ]
+}
+```
+
+so a pull request that adds a finding to it shows that in review. When a
+finding is fixed, its entry is stale: the run still passes, and the report
+lists it (`1 stale baseline entry`) until the baseline is written again.
+An entry is stale only if this run could have seen its finding: entries of
+a check that is turned off or failed, or of a schema outside `schemas`, are
+never stale.
+
+`--pghealth-update-baseline` turns the session check on, runs it without
+the baseline and writes its findings to the file instead of failing on
+them; the findings your ignores and the [framework-owned
+tables](#framework-owned-tables) skip are not written. It does not write a
+file when a check failed to run, since the next run would report all that
+check's findings as new. A test's own `pghealth.assert_healthy` uses the
+baseline as it is. The `pghealth` command takes `--baseline PATH` and
+`--update-baseline` the same way. A missing or broken baseline file stops
+pytest with a usage error.
+
+The baseline is for findings you have not looked at yet. A finding you
+have decided to keep belongs in an [ignore](#ignores), with the reason.
+
 ## Framework-owned tables
 
 Frameworks and third-party packages bring tables your migrations do not
@@ -191,12 +246,15 @@ to the directory pytest was started in; missing directories are created:
     }
   ],
   "ignored": [],
-  "errors": []
+  "errors": [],
+  "stale_baseline": []
 }
 ```
 
 Each entry of `ignored` is a finding plus its `reason` and `source` (the
-file and position of the ignore, or the built-in framework list).
+file and position of the ignore, the built-in framework list, or the
+baseline). `stale_baseline` lists the baseline's entries that no finding
+matched, as `check` and `target`.
 `format` changes when a key changes meaning or disappears. From code,
 `Report.to_json()` gives the same document.
 

@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from pytest_pghealth.baseline import display_path, write_baseline
 from pytest_pghealth.config import (
     ConfigError,
     Settings,
@@ -96,6 +97,16 @@ def _parser() -> argparse.ArgumentParser:
         help="exit 0 even when there are findings (a check that failed still exits 1)",
     )
     parser.add_argument(
+        "--baseline",
+        metavar="PATH",
+        help="accept the findings listed in this baseline file (default: baseline in [tool.pghealth])",
+    )
+    parser.add_argument(
+        "--update-baseline",
+        action="store_true",
+        help="write the findings to the baseline file instead of failing on them",
+    )
+    parser.add_argument(
         "--statement-timeout",
         default="60s",
         metavar="DURATION",
@@ -118,11 +129,19 @@ def _settings(args: argparse.Namespace) -> Settings:
         if args.config and not path.is_file():
             raise ConfigError(f"{path}: no such file")
         settings = load_pyproject(path)
-    return settings.with_command_line(args.enable, args.disable).with_overrides(
+    settings = settings.with_command_line(args.enable, args.disable).with_overrides(
         schemas=args.schema,
         sequence_remaining_percent=args.sequence_remaining_percent,
         ignore_framework_tables=False if args.include_framework_tables else None,
+        baseline=args.baseline,
+        update_baseline=args.update_baseline or None,
     )
+    if settings.update_baseline and not settings.baseline:
+        raise ConfigError(
+            "--update-baseline needs a baseline file: --baseline PATH "
+            "or baseline in [tool.pghealth]"
+        )
+    return settings
 
 
 def read_only_session(fetch: Fetch, statement_timeout: str) -> None:
@@ -192,6 +211,22 @@ def _error(message: str) -> int:
     return EXIT_ERROR
 
 
+def _update_baseline(report: Report, path: str) -> int:
+    print(f"pghealth: {report.summary()}")
+    if report.errors:
+        for error in report.errors:
+            print(f"{error.check}: the check failed: {error.error}")
+        # a baseline without the findings of a failed check would report
+        # them all as new next time
+        return _error("the baseline was not written: a check failed to run")
+    try:
+        count = write_baseline(path, report.findings)
+    except OSError as error:
+        return _error(f"cannot write the baseline: {error}")
+    print(f"wrote {count} finding(s) to the baseline {display_path(path)}")
+    return EXIT_OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
@@ -212,6 +247,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = run_with(fetch, settings)
     except Exception as error:  # noqa: BLE001 - a connection or setup failure is exit 2
         return _error(f"{type(error).__name__}: {error}")
+    if settings.update_baseline and settings.baseline:
+        return _update_baseline(report, settings.baseline)
     print(_output(report, args))
     if args.json:
         try:

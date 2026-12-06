@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A baseline file of accepted findings, for adopting the checks on a schema
+  that already has many: `baseline` in `[tool.pghealth]` (or
+  `--pghealth-baseline`, `pghealth --baseline`), written by
+  `pytest --pghealth-update-baseline` or `pghealth --update-baseline`. A
+  finding in the baseline is reported as ignored; an entry whose finding is
+  gone is listed as stale (`Report.stale_baseline`, `stale_baseline` in the
+  JSON report) until the baseline is written again. See
+  [docs/configuration.md](docs/configuration.md#baseline).
+
 - `run_checks`, the `pghealth` fixture and `pghealth_session.register`
   accept a SQLAlchemy `URL` object, `AsyncConnection` and `AsyncSession`,
   besides the `AsyncEngine` they took already; the checks connect to the

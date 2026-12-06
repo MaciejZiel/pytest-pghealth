@@ -3,6 +3,14 @@ import json
 import pytest
 
 from fakedb import FK_ROW, NO_PK_ROW, FakeConnection
+
+try:
+    # Imported at collection: a dialect imported first inside a pytester
+    # in-process run is dropped from sys.modules afterwards, and importing it
+    # again warns that its SQL functions are registered twice.
+    import sqlalchemy.dialects.postgresql  # noqa: F401
+except ImportError:
+    pass
 from pytest_pghealth import ConfigError, Ignore, Settings, run_checks
 from pytest_pghealth.runner import connect
 

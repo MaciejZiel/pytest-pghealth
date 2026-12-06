@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from pytest_pghealth.baseline import Baseline, load_baseline
 from pytest_pghealth.checks import CHECKS
 from pytest_pghealth.config import ConfigError, Ignore, Settings
 from pytest_pghealth.findings import CheckError, IgnoredFinding, Report
@@ -33,7 +34,7 @@ def run_checks(
 
     ``overrides`` replace fields of ``settings`` (``enable``, ``disable``,
     ``schemas``, ``ignore``, ``ignore_framework_tables``,
-    ``sequence_remaining_percent``).
+    ``sequence_remaining_percent``, ``baseline``).
     """
     settings = (settings or Settings()).with_overrides(**overrides)
     with connect(target) as fetch:
@@ -65,9 +66,16 @@ def run_with(fetch: Fetch, settings: Settings) -> Report:
         schemas=settings.schemas,
         checks=settings.checks,
     )
-    ignores: tuple[Ignore | FrameworkIgnore, ...] = (
+    # the configured ignores first, so that their reason is the one reported
+    baseline = (
+        load_baseline(settings.baseline)
+        if settings.baseline and not settings.update_baseline
+        else None
+    )
+    ignores: tuple[Ignore | FrameworkIgnore | Baseline, ...] = (
         *settings.ignore,
         *_framework_ignores(fetch, settings, schema_filter),
+        *((baseline,) if baseline is not None else ()),
     )
     savepoints = _savepoints_work(fetch)
     for name in settings.checks:
@@ -98,7 +106,37 @@ def run_with(fetch: Fetch, settings: Settings) -> Report:
                 report.ignored.append(
                     IgnoredFinding(finding, ignore.reason, ignore.source)
                 )
+    if baseline is not None:
+        report.stale_baseline = _stale_entries(baseline, report, settings)
     return report
+
+
+def _stale_entries(
+    baseline: Baseline, report: Report, settings: Settings
+) -> list[tuple[str, str]]:
+    """The baseline's entries that no finding matched, among those this run could see.
+
+    An entry of a check that did not run (or failed), or of a schema outside
+    ``schemas``, is not stale: this run cannot tell.
+    """
+    matched = {
+        (i.finding.check, i.finding.target)
+        for i in report.ignored
+        if baseline.matches(i.finding)
+    }
+    failed = {error.check for error in report.errors}
+    seen = set(report.checks) - failed
+
+    def visible(target: str) -> bool:
+        return settings.schemas is None or any(
+            target.startswith(f"{schema}.") for schema in settings.schemas
+        )
+
+    return sorted(
+        (check, target)
+        for check, target in baseline.entries - matched
+        if check in seen and visible(target)
+    )
 
 
 def _framework_ignores(
