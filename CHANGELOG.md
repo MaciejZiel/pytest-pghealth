@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Sixteen checks run by default (thirteen before).
+- [Real projects](docs/real-projects.md): Airflow 3.4.0, MLflow 3.18.0 and
+  Saleor 3.23.51 join the trials (seven projects, 551 findings, none a
+  false positive with 0.4.0), and the workflow keeps each migrated schema.
 
 ### Fixed
 

@@ -220,23 +220,29 @@ same column, which `overlapping_index` reports and names the foreign key
 
 ## On real projects
 
-The checks of 0.3.0 ran against the migrated schemas of four open-source projects;
+The checks of 0.4.0 ran against the migrated schemas of seven open-source projects;
 every finding was read and classified ([details](docs/real-projects.md)):
 
 | Project | Findings | True | Debatable | False positive | Skipped (framework-owned) |
 |---|---|---|---|---|---|
 | full-stack-fastapi-template (SQLModel) | 1 | 1 | 0 | 0 | 0 |
 | Prefect 3.9.3 (SQLAlchemy) | 31 | 27 | 4 | 0 | 0 |
+| Airflow 3.4.0 (SQLAlchemy) | 67 | 50 | 17 | 0 | 0 |
+| MLflow 3.18.0 (SQLAlchemy) | 46 | 44 | 2 | 0 | 0 |
 | NetBox (Django) | 208 | 164 | 44 | 0 | 9 |
 | Wagtail 8.1 (Django) | 0 | 0 | 0 | 0 | 69 |
+| Saleor 3.23.51 (Django) | 198 | 91 | 107 | 0 | 8 |
 
 The FastAPI template's `item.owner_id` has no index, so deleting a user
-scans every item; Prefect has nine unindexed foreign keys, a duplicate index,
-twelve redundant ones and five `json` columns. A new Wagtail site has nothing
-of its own to report: all 69 findings of 0.2.0 were on Wagtail's and
-Django's own tables. "Debatable" findings are right about the catalog
-but may be intended: NULL meaning "not applicable" in a unique constraint,
-`integer` keys on small lookup tables.
+scans every item. MLflow's `runs` table has no index on `experiment_id`,
+so listing an experiment's runs reads all of them. Prefect has nine
+unindexed foreign keys, a duplicate index, twelve redundant ones and five
+`json` columns. Saleor's webhook delivery and order event tables have
+`integer` keys. A new Wagtail site has nothing of its own to report. Saleor
+also had the first false positives of these trials, four of them, fixed in
+0.4.0. "Debatable" findings are right about the catalog but may be
+intended: NULL meaning "not applicable" in a unique constraint, `integer`
+keys on small lookup tables.
 
 ## Configuration
 
