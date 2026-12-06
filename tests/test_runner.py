@@ -50,6 +50,7 @@ def test_placeholders_are_filled():
     assert "nsp.nspname in ('public', 'o''brien')" in joined
     assert "<= 7.5000" in joined
     assert "pi.indnullsnotdistinct" in joined
+    assert "other.indnullsnotdistinct or" in joined
     assert "c.conenforced and" in joined
 
 
