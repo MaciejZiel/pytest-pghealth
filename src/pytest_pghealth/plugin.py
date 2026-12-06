@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import os
 from collections.abc import Generator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from pytest_pghealth.baseline import display_path, load_baseline, write_baseline
+from pytest_pghealth.baseline import display_path, load_baseline, update_baseline
 from pytest_pghealth.config import (
     ConfigError,
     Settings,
@@ -32,8 +32,9 @@ class _SessionState:
     fixtures: dict[str, Any] = field(default_factory=dict)
     ran: bool = False
     report: Report | None = None
-    # how many findings --pghealth-update-baseline wrote
-    baseline_written: int | None = None
+    # --pghealth-update-baseline: the entries written, and how many of them
+    # were kept from the file because this run could not check them
+    baseline_written: tuple[int, int] | None = None
     source: str | None = None
     error: str | None = None
     # why nothing was checked, and whether that fails the run
@@ -181,7 +182,11 @@ def _settings_from(config: pytest.Config) -> Settings:
         json=option.pghealth_json,
         warn_only=option.pghealth_warn,
         # relative to the directory pytest was started in, as --pghealth-json
-        baseline=str(config.invocation_params.dir / baseline) if baseline else None,
+        baseline=(
+            str(config.invocation_params.dir / Path(baseline).expanduser())
+            if baseline
+            else None
+        ),
         update_baseline=update or None,
     )
 
@@ -201,9 +206,17 @@ def pytest_configure(config: pytest.Config) -> None:
 def pghealth(pytestconfig: pytest.Config) -> PgHealth:
     """Run the schema checks from a test: ``pghealth.assert_healthy(engine)``."""
     # --pghealth-update-baseline rewrites the baseline from the session
-    # check; a test's own check keeps using the baseline as it is
+    # check; a test's own check keeps using the baseline as it is, if there
+    # is one yet
     settings = pytestconfig.stash[SETTINGS_KEY]
-    return PgHealth(settings.with_overrides(update_baseline=False))
+    if settings.update_baseline:
+        exists = settings.baseline is not None and Path(settings.baseline).is_file()
+        settings = replace(
+            settings,
+            update_baseline=False,
+            baseline=settings.baseline if exists else None,
+        )
+    return PgHealth(settings)
 
 
 @pytest.fixture(scope="session")
@@ -436,16 +449,16 @@ def _session_check_once(session: pytest.Session) -> None:
 
 
 def _update_baseline(state: _SessionState, report: Report, path: str) -> None:
-    if report.errors:
-        # a baseline without the findings of a failed check would report
-        # them all as new next time
-        state.error = (
-            f"the baseline was not written: {len(report.errors)} check(s) failed to run"
+    if state.error is not None or report.errors:
+        # a baseline without the findings of a failed check (or of a failed
+        # xdist worker) would report them all as new next time
+        state.error = "the baseline was not written: " + (
+            state.error or f"{len(report.errors)} check(s) failed to run"
         )
         return
     try:
-        state.baseline_written = write_baseline(path, report.findings)
-    except OSError as error:
+        state.baseline_written = update_baseline(path, report)
+    except (OSError, ConfigError) as error:
         state.error = f"cannot write the baseline: {error}"
 
 
@@ -542,13 +555,20 @@ def pytest_terminal_summary(terminalreporter: Any, config: pytest.Config) -> Non
     if report is None:
         return
     if state.baseline_written is not None and settings.baseline:
+        written, kept = state.baseline_written
         write.section("pghealth", sep="=", green=True)
         write.line(f"{report.summary()} ({state.source})", green=True)
         write.line(
-            f"wrote {state.baseline_written} finding(s) to the baseline "
+            f"wrote {written} finding(s) to the baseline "
             f"{display_path(settings.baseline)}; from now on they are reported as ignored",
             green=True,
         )
+        if kept:
+            write.line(
+                f"({kept} of them kept from the file: their check or schema "
+                "was not part of this run)",
+                green=True,
+            )
         return
     if report.ok:
         write.section("pghealth", sep="=", green=True)

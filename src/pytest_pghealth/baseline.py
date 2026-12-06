@@ -25,12 +25,13 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from pytest_pghealth.checks import CHECKS
 from pytest_pghealth.config import ConfigError
-from pytest_pghealth.findings import Finding
+from pytest_pghealth.findings import Finding, Report
 
 #: Bumped when the file's keys change meaning or disappear.
 BASELINE_FORMAT_VERSION = 1
@@ -99,13 +100,51 @@ def load_baseline(path: str | os.PathLike[str]) -> Baseline:
             raise ConfigError(
                 f"baseline {shown}: finding #{position} needs a check and a target"
             )
+        if item["check"] not in CHECKS:
+            # it would never match, and never be reported as stale either
+            raise ConfigError(
+                f"baseline {shown}: finding #{position}: unknown check {item['check']!r}"
+            )
         entries.add((item["check"], item["target"]))
     return Baseline(str(path), frozenset(entries))
 
 
-def baseline_text(findings: Iterable[Finding]) -> str:
-    """The baseline file for ``findings``: sorted, one finding per line."""
-    entries = sorted({(f.check, f.target) for f in findings})
+def visible_to(report: Report) -> Callable[[Entry], bool]:
+    """Whether the run behind ``report`` could have found an entry's finding.
+
+    It could not for a check that did not run or failed, or for a schema
+    outside the run's ``schemas``.
+    """
+    ran = set(report.checks) - {error.check for error in report.errors}
+
+    def visible(entry: Entry) -> bool:
+        check, target = entry
+        return check in ran and (
+            report.schemas is None
+            or any(target.startswith(f"{schema}.") for schema in report.schemas)
+        )
+
+    return visible
+
+
+def stale_entries(baseline: Baseline, report: Report) -> list[Entry]:
+    """The entries no finding of ``report`` matched, among those its run could see.
+
+    A finding that an ignore of the configuration accepted first still
+    counts as matched: its entry is redundant, not stale.
+    """
+    matched = {
+        (i.finding.check, i.finding.target)
+        for i in report.ignored
+        if baseline.matches(i.finding)
+    }
+    visible = visible_to(report)
+    return sorted(e for e in baseline.entries - matched if visible(e))
+
+
+def baseline_text(entries: Iterable[Entry]) -> str:
+    """The baseline file for ``entries``: sorted, one finding per line."""
+    entries = sorted(set(entries))
     lines = [
         "{",
         f'  "format": {BASELINE_FORMAT_VERSION},',
@@ -125,13 +164,29 @@ def baseline_text(findings: Iterable[Finding]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_baseline(path: str | os.PathLike[str], findings: Iterable[Finding]) -> int:
-    """Write the baseline for ``findings`` to ``path``; return how many entries it has."""
-    findings = list(findings)
+def save_baseline(path: str | os.PathLike[str], entries: Iterable[Entry]) -> int:
+    """Write a baseline file of ``entries``; return how many it has."""
+    unique = set(entries)
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(baseline_text(findings), encoding="utf-8")
-    return len({(f.check, f.target) for f in findings})
+    target.write_text(baseline_text(unique), encoding="utf-8")
+    return len(unique)
+
+
+def update_baseline(path: str | os.PathLike[str], report: Report) -> tuple[int, int]:
+    """Write the baseline from ``report``'s findings.
+
+    The entries of the file that this run could not see (a check turned
+    off, a schema outside ``schemas``) are kept, so a narrower run does not
+    drop them. Returns the number of entries written and how many of them
+    were kept that way.
+    """
+    kept: set[Entry] = set()
+    if Path(path).is_file():
+        visible = visible_to(report)
+        kept = {e for e in load_baseline(path).entries if not visible(e)}
+    found = {(f.check, f.target) for f in report.findings}
+    return save_baseline(path, kept | found), len(kept - found)
 
 
 __all__ = [
@@ -140,5 +195,8 @@ __all__ = [
     "baseline_text",
     "display_path",
     "load_baseline",
-    "write_baseline",
+    "save_baseline",
+    "stale_entries",
+    "update_baseline",
+    "visible_to",
 ]

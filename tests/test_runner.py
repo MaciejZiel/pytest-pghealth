@@ -174,6 +174,57 @@ def test_sqlalchemy_url_and_async_targets_connect_by_url(monkeypatch):
     assert seen == ["postgresql+asyncpg://u:p%40ss@db/app"] * 4
 
 
+def test_async_targets_get_a_lock_timeout(monkeypatch):
+    pytest.importorskip("asyncpg")
+    from contextlib import contextmanager
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from pytest_pghealth import runner
+
+    connection = FakeConnection()
+
+    @contextmanager
+    def fake_connect(url):
+        yield runner._dbapi_fetch(connection)
+
+    monkeypatch.setattr(runner, "_connect_url", fake_connect)
+    engine = create_async_engine("postgresql+asyncpg://u@db/app")
+    try:
+        run_checks(engine)
+    finally:
+        engine.sync_engine.dispose()
+    assert connection.queries[0] == "set lock_timeout = '10s'"
+
+
+@pytest.mark.parametrize(
+    ("driver", "query", "expected"),
+    [
+        ("psycopg", "ssl=require&prepared_statement_cache_size=0", "sslmode=require"),
+        ("pg8000", "ssl=require&command_timeout=5", "ssl=require"),
+        ("psycopg2", "application_name=app", "application_name=app"),
+        ("psycopg", "", ""),
+    ],
+)
+def test_asyncpg_url_options_for_a_sync_driver(monkeypatch, driver, query, expected):
+    from contextlib import contextmanager
+
+    from pytest_pghealth import runner
+
+    seen = []
+
+    @contextmanager
+    def fake_connect(url):
+        seen.append(url)
+        yield runner._dbapi_fetch(FakeConnection())
+
+    monkeypatch.setattr(runner, "_connect_sqlalchemy", fake_connect)
+    monkeypatch.setattr(runner, "_sync_driver", lambda: driver)
+    run_checks("postgresql+asyncpg://u:p@db/app" + (f"?{query}" if query else ""))
+    suffix = f"?{expected}" if expected else ""
+    assert seen == [f"postgresql+{driver}://u:p@db/app{suffix}"]
+
+
 def test_async_sqlite_is_rejected():
     pytest.importorskip("sqlalchemy")
     from sqlalchemy.ext.asyncio import create_async_engine

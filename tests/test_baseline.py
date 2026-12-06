@@ -6,7 +6,12 @@ import pytest
 
 from fakedb import FK_ROW, NO_PK_ROW, FakeConnection
 from pytest_pghealth import ConfigError, Finding, Ignore, run_checks
-from pytest_pghealth.baseline import baseline_text, load_baseline, write_baseline
+from pytest_pghealth.baseline import (
+    baseline_text,
+    load_baseline,
+    save_baseline,
+    update_baseline,
+)
 from pytest_pghealth.config import load_pyproject
 
 FAKEDB = (Path(__file__).parent / "fakedb.py").read_text()
@@ -31,8 +36,7 @@ def finding(check: str, target: str) -> Finding:
 
 def test_file_is_sorted_one_finding_per_line_and_reads_back(tmp_path):
     path = tmp_path / "sub" / "baseline.json"
-    findings = [finding(*NO_PK), finding(*FK), finding(*FK)]
-    assert write_baseline(path, findings) == 2
+    assert save_baseline(path, [NO_PK, FK, FK]) == 2
     text = path.read_text()
     assert text == (
         "{\n"
@@ -51,7 +55,7 @@ def test_file_is_sorted_one_finding_per_line_and_reads_back(tmp_path):
 def test_odd_names_round_trip(tmp_path):
     path = tmp_path / "baseline.json"
     odd = ("foreign_key_without_index", 'public.zamówienia.fk "quoted", odd')
-    write_baseline(path, [finding(*odd)])
+    save_baseline(path, [odd])
     assert load_baseline(path).entries == {odd}
 
 
@@ -66,6 +70,10 @@ def test_odd_names_round_trip(tmp_path):
             '{"format": 1, "findings": [{"check": "x"}]}',
             "#1 needs a check and a target",
         ),
+        (
+            '{"format": 1, "findings": [{"check": "fk_without_index", "target": "a.b"}]}',
+            "#1: unknown check 'fk_without_index'",
+        ),
     ],
 )
 def test_bad_files(tmp_path, content, message):
@@ -79,7 +87,7 @@ def test_bad_files(tmp_path, content, message):
 def test_baseline_findings_are_ignored_and_fixed_ones_are_stale(tmp_path):
     path = tmp_path / "baseline.json"
     gone = ("duplicate_index", "public.orders.orders_copy_idx")
-    write_baseline(path, [finding(*FK), finding(*gone)])
+    save_baseline(path, [FK, gone])
     report = run_checks(both(), baseline=str(path))
     assert [f.target for f in report.findings] == ["public.events"]
     assert [(i.finding.target, i.source) for i in report.ignored] == [
@@ -102,7 +110,7 @@ def test_entries_this_run_cannot_see_are_not_stale(tmp_path):
         ("invalid_index", "billing.invoices.ix"),  # schema not checked
         ("unlogged_table", "public.cache"),  # check failed
     ]
-    write_baseline(path, [finding(*e) for e in entries])
+    save_baseline(path, entries)
     connection = FakeConnection(failing=("unlogged_table",))
     report = run_checks(
         connection,
@@ -115,7 +123,7 @@ def test_entries_this_run_cannot_see_are_not_stale(tmp_path):
 
 def test_a_configured_ignore_comes_before_the_baseline(tmp_path):
     path = tmp_path / "baseline.json"
-    write_baseline(path, [finding(*FK)])
+    save_baseline(path, [FK])
     report = run_checks(
         both(),
         baseline=str(path),
@@ -128,10 +136,27 @@ def test_a_configured_ignore_comes_before_the_baseline(tmp_path):
 
 def test_update_baseline_runs_without_it(tmp_path):
     path = tmp_path / "baseline.json"
-    write_baseline(path, [finding(*FK)])
+    save_baseline(path, [FK])
     report = run_checks(both(), baseline=str(path), update_baseline=True)
     assert {f.check for f in report.findings} == {FK[0], NO_PK[0]}
     assert report.stale_baseline == []
+
+
+def test_update_keeps_the_entries_this_run_cannot_see(tmp_path):
+    path = tmp_path / "baseline.json"
+    unseen = [
+        ("duplicate_index", "public.orders.orders_copy_idx"),  # check disabled
+        ("invalid_index", "billing.invoices.ix"),  # schema not checked
+    ]
+    fixed = ("unlogged_table", "public.cache")
+    save_baseline(path, [*unseen, fixed, FK])
+    report = run_checks(
+        both(), schemas=["public"], disable=["duplicate_index"], update_baseline=True
+    )
+    assert update_baseline(path, report) == (4, 2)
+    assert load_baseline(path).entries == {*unseen, FK, NO_PK}
+    # no file yet: just the findings
+    assert update_baseline(tmp_path / "new.json", report) == (2, 0)
 
 
 def test_pyproject_path_is_relative_to_the_file(tmp_path, monkeypatch):
@@ -141,6 +166,10 @@ def test_pyproject_path_is_relative_to_the_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path.parent)
     settings = load_pyproject(tmp_path / "pyproject.toml")
     assert settings.baseline == str(tmp_path / "db" / "pghealth-baseline.json")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "pyproject.toml").write_text('[tool.pghealth]\nbaseline = "~/b.json"\n')
+    settings = load_pyproject(tmp_path / "pyproject.toml")
+    assert settings.baseline == str(tmp_path / "home" / "b.json")
     with pytest.raises(ConfigError, match="baseline must be a non-empty string"):
         (tmp_path / "pyproject.toml").write_text("[tool.pghealth]\nbaseline = 1\n")
         load_pyproject(tmp_path / "pyproject.toml")
@@ -197,6 +226,15 @@ def test_cli_baseline_from_pyproject(database, tmp_path, capsys):
     assert (tmp_path / "b.json").is_file()
     assert cli.main(["db", "--list-checks"]) == 0
     assert "\nbaseline: b.json\n" in capsys.readouterr().out
+
+
+def test_cli_update_writes_the_json_report_too(database, tmp_path):
+    from pytest_pghealth import cli
+
+    args = ["db", "--baseline", "b.json", "--update-baseline", "--json", "r.json"]
+    assert cli.main(args) == 0
+    data = json.loads((tmp_path / "r.json").read_text())
+    assert len(data["findings"]) == 2
 
 
 def test_cli_update_needs_a_path_and_every_check(database, capsys):
@@ -284,7 +322,7 @@ def test_plugin_update_then_check(project):
 
 
 def test_plugin_new_finding_fails_despite_the_baseline(project):
-    write_baseline(project.path / "b.json", [finding(*FK)])
+    save_baseline(project.path / "b.json", [FK])
     result = project.runpytest("--pghealth", "--pghealth-baseline", "b.json")
     assert result.ret == 1
     result.stdout.fnmatch_lines(
@@ -311,8 +349,23 @@ def test_plugin_update_turns_the_session_check_on_and_fails_without_a_target(
     assert not (pytester.path / "b.json").exists()
 
 
+def test_fixture_on_the_first_update_has_no_baseline_yet(project):
+    project.makepyfile(
+        test_x="""
+        def test_schema(pghealth, database):
+            assert len(pghealth.check(database).findings) == 2
+        """
+    )
+    result = project.runpytest(
+        "--pghealth-baseline", "b.json", "--pghealth-update-baseline"
+    )
+    assert result.ret == 0
+    result.assert_outcomes(passed=1)
+    assert (project.path / "b.json").is_file()
+
+
 def test_fixture_keeps_the_baseline_while_it_is_updated(project):
-    write_baseline(project.path / "b.json", [finding(*FK), finding(*NO_PK)])
+    save_baseline(project.path / "b.json", [FK, NO_PK])
     project.makepyfile(
         test_x="""
         def test_schema(pghealth, database):

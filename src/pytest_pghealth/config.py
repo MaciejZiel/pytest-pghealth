@@ -195,9 +195,10 @@ def parse_table(table: Mapping[str, Any], source: str = "") -> Settings:
             if not isinstance(table[key], str) or not table[key]:
                 raise ConfigError(f"{key} must be a non-empty string")
             values[key] = table[key]
-    if "baseline" in values and source:
+    if "baseline" in values:
         # relative to the file that names it, wherever pytest is started
-        values["baseline"] = str(Path(source).parent / values["baseline"])
+        path = Path(values["baseline"]).expanduser()
+        values["baseline"] = str(Path(source).parent / path if source else path)
     return Settings(**values)
 
 

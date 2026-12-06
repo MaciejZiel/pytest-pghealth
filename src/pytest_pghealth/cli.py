@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from pytest_pghealth.baseline import display_path, write_baseline
+from pytest_pghealth.baseline import display_path, load_baseline, update_baseline
 from pytest_pghealth.config import (
     ConfigError,
     Settings,
@@ -133,7 +133,7 @@ def _settings(args: argparse.Namespace) -> Settings:
         schemas=args.schema,
         sequence_remaining_percent=args.sequence_remaining_percent,
         ignore_framework_tables=False if args.include_framework_tables else None,
-        baseline=args.baseline,
+        baseline=str(Path(args.baseline).expanduser()) if args.baseline else None,
         update_baseline=args.update_baseline or None,
     )
     if settings.update_baseline and not settings.baseline:
@@ -141,6 +141,8 @@ def _settings(args: argparse.Namespace) -> Settings:
             "--update-baseline needs a baseline file: --baseline PATH "
             "or baseline in [tool.pghealth]"
         )
+    if settings.baseline and not settings.update_baseline:
+        load_baseline(settings.baseline)  # a missing or broken file stops here
     return settings
 
 
@@ -220,11 +222,27 @@ def _update_baseline(report: Report, path: str) -> int:
         # them all as new next time
         return _error("the baseline was not written: a check failed to run")
     try:
-        count = write_baseline(path, report.findings)
-    except OSError as error:
+        written, kept = update_baseline(path, report)
+    except (OSError, ConfigError) as error:
         return _error(f"cannot write the baseline: {error}")
-    print(f"wrote {count} finding(s) to the baseline {display_path(path)}")
+    print(f"wrote {written} finding(s) to the baseline {display_path(path)}")
+    if kept:
+        print(
+            f"({kept} of them kept from the file: their check or schema "
+            "was not part of this run)"
+        )
     return EXIT_OK
+
+
+def _write_json(report: Report, path: str) -> int | None:
+    """Write the JSON report; the exit status if that failed."""
+    try:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(report.to_json(), encoding="utf-8")
+    except OSError as error:
+        return _error(f"cannot write the JSON report: {error}")
+    return None
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -248,15 +266,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Exception as error:  # noqa: BLE001 - a connection or setup failure is exit 2
         return _error(f"{type(error).__name__}: {error}")
     if settings.update_baseline and settings.baseline:
+        # --json too: the report of this run, every finding in it
+        if args.json and (failed := _write_json(report, args.json)) is not None:
+            return failed
         return _update_baseline(report, settings.baseline)
     print(_output(report, args))
-    if args.json:
-        try:
-            path = Path(args.json)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(report.to_json(), encoding="utf-8")
-        except OSError as error:
-            return _error(f"cannot write the JSON report: {error}")
+    if args.json and (failed := _write_json(report, args.json)) is not None:
+        return failed
     if report.errors or (report.findings and not args.warn):
         return EXIT_FINDINGS
     return EXIT_OK

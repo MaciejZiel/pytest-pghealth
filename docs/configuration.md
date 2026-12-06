@@ -160,11 +160,14 @@ never stale.
 `--pghealth-update-baseline` turns the session check on, runs it without
 the baseline and writes its findings to the file instead of failing on
 them; the findings your ignores and the [framework-owned
-tables](#framework-owned-tables) skip are not written. It does not write a
-file when a check failed to run, since the next run would report all that
-check's findings as new. A test's own `pghealth.assert_healthy` uses the
-baseline as it is. The `pghealth` command takes `--baseline PATH` and
-`--update-baseline` the same way. A missing or broken baseline file stops
+tables](#framework-owned-tables) skip are not written. Entries this run
+could not check (a check turned off, a schema outside `schemas`) are kept
+as they are. It does not write the file when a check failed to run, since
+the next run would report all that check's findings as new. A test's own
+`pghealth.assert_healthy` uses the baseline as it is, and the JSON report
+of the run (`--pghealth-json`) lists every finding, baseline or not. The `pghealth`
+command takes `--baseline PATH` and `--update-baseline` the same way. A
+missing or broken baseline file, or one that names an unknown check, stops
 pytest with a usage error.
 
 The baseline is for findings you have not looked at yet. A finding you
@@ -284,5 +287,12 @@ Async objects cannot be used from the synchronous checks, so for an
 connection of their own to the same URL, through a synchronous driver
 (psycopg, psycopg2, or pg8000 with SQLAlchemy). That connection sees what
 is committed: a schema created inside the async connection's open
-transaction is not there yet. A URL with an async driver
-(`postgresql+asyncpg://`) is checked the same way.
+transaction is not there yet. Its `lock_timeout` is 10 seconds, so a check
+that waits for a lock your own open transaction holds fails instead of
+waiting forever for an event loop that cannot go on. A URL with an async
+driver (`postgresql+asyncpg://`) is checked the same way; asyncpg's own URL
+options (`prepared_statement_cache_size`, `command_timeout`, ...) are
+dropped, and its `ssl` becomes libpq's `sslmode` for psycopg and psycopg2.
+Options that SQLAlchemy takes as `connect_args` are not part of the URL and
+do not carry over: pass a URL that works with the synchronous driver if
+yours needs them.
