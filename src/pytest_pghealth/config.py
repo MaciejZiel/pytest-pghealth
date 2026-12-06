@@ -75,6 +75,10 @@ class Settings:
     django_alias: str = "default"
     warn_only: bool = False
     json: str | None = None
+    # A baseline file of accepted findings (see pytest_pghealth.baseline);
+    # update_baseline runs without it, so that it can be written again.
+    baseline: str | None = None
+    update_baseline: bool = False
 
     @property
     def checks(self) -> tuple[str, ...]:
@@ -130,6 +134,7 @@ _KEYS = {
     "django_alias",
     "warn_only",
     "json",
+    "baseline",
 }
 
 
@@ -154,7 +159,8 @@ def load_pyproject(path: Path) -> Settings:
 def parse_table(table: Mapping[str, Any], source: str = "") -> Settings:
     """Settings from a ``[tool.pghealth]``-shaped mapping.
 
-    ``source`` (the file it came from) is recorded on each ignore.
+    ``source`` (the file it came from) is recorded on each ignore, and a
+    relative ``baseline`` path is taken relative to its directory.
     """
     if not isinstance(table, Mapping):
         raise ConfigError("must be a table")
@@ -184,11 +190,15 @@ def parse_table(table: Mapping[str, Any], source: str = "") -> Settings:
             if not isinstance(table[key], bool):
                 raise ConfigError(f"{key} must be true or false")
             values[key] = table[key]
-    for key in ("url", "fixture", "django_alias", "json"):
+    for key in ("url", "fixture", "django_alias", "json", "baseline"):
         if key in table:
             if not isinstance(table[key], str) or not table[key]:
                 raise ConfigError(f"{key} must be a non-empty string")
             values[key] = table[key]
+    if "baseline" in values:
+        # relative to the file that names it, wherever pytest is started
+        path = Path(values["baseline"]).expanduser()
+        values["baseline"] = str(Path(source).parent / path if source else path)
     return Settings(**values)
 
 
@@ -208,6 +218,8 @@ def describe(settings: Settings) -> str:
             lines.append(f"    from {ignore.source or 'code (an override)'}")
     else:
         lines.append("ignores: none")
+    if settings.baseline:
+        lines.append(f"baseline: {settings.baseline}")
     framework = framework_ignores(settings.ignore_framework_tables)
     lines.append("")
     if framework:

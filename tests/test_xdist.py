@@ -66,3 +66,31 @@ def test_workers_results_survive_maxfail(project):
     result.stdout.fnmatch_lines(
         ["*1 problem (registered target, from * xdist worker*)"]
     )
+
+
+def test_baseline_under_xdist(project):
+    result = project.runpytest_subprocess(
+        "-n", "2", "--pghealth-baseline", "b.json", "--pghealth-update-baseline"
+    )
+    assert result.ret == 0
+    result.stdout.fnmatch_lines(["wrote 1 finding(s) to the baseline b.json*"])
+    data = json.loads((project.path / "b.json").read_text())
+    assert data["findings"] == [
+        {
+            "check": "foreign_key_without_index",
+            "target": "public.orders.orders_customer_id_fkey",
+        }
+    ]
+    data["findings"].append({"check": "invalid_index", "target": "public.t.gone"})
+    (project.path / "b.json").write_text(json.dumps(data))
+    result = project.runpytest_subprocess(
+        "-n", "2", "--pghealth", "--pghealth-baseline", "b.json"
+    )
+    assert result.ret == 0
+    result.stdout.fnmatch_lines(
+        [
+            "*0 problems, 1 ignored, 1 stale baseline entry (*, from 2 xdist workers)",
+            "*no longer found*",
+            "  invalid_index: public.t.gone",
+        ]
+    )

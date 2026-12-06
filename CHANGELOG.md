@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A baseline file of accepted findings, for adopting the checks on a schema
+  that already has many: `baseline` in `[tool.pghealth]` (or
+  `--pghealth-baseline`, `pghealth --baseline`), written by
+  `pytest --pghealth-update-baseline` or `pghealth --update-baseline`. A
+  finding in the baseline is reported as ignored; an entry whose finding is
+  gone is listed as stale (`Report.stale_baseline`, `stale_baseline` in the
+  JSON report) until the baseline is written again. See
+  [docs/configuration.md](docs/configuration.md#baseline).
+- `run_checks`, the `pghealth` fixture and `pghealth_session.register`
+  accept a SQLAlchemy `URL` object, `AsyncConnection` and `AsyncSession`,
+  besides the `AsyncEngine` they took already; the checks connect to the
+  same URL through a synchronous driver, with a 10-second `lock_timeout`.
 - Three checks ported from pg-index-health-sql, on by default:
   `nullable_foreign_key_column` (foreign keys with two or more nullable
   columns under the default `MATCH SIMPLE`, which skips the check of a row
@@ -29,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unique index keeps unique: `UNIQUE (country, tax_class_id)` next to a
   unique index on `(country) WHERE tax_class_id IS NULL`, the usual fix
   before `NULLS NOT DISTINCT` (found in Saleor).
+- An async URL with asyncpg's own options (`?ssl=require`,
+  `prepared_statement_cache_size=...`) failed with the synchronous driver
+  the checks use: those options are dropped, and `ssl` becomes `sslmode`
+  for psycopg and psycopg2.
 - The configuration docs said every check but `btree_index_on_array` runs
   by default; `timestamp_without_time_zone` is off by default too.
 

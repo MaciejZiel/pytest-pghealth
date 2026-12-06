@@ -1,8 +1,9 @@
 """Running the checks against a database.
 
-A target is whatever the test suite already has: a database URL, a
-SQLAlchemy engine, connection or session (sync or async engine), a Django
-connection, or a DB-API connection (psycopg, psycopg2, pg8000).
+A target is whatever the test suite already has: a database URL (a string
+or a SQLAlchemy ``URL``), a SQLAlchemy engine, connection or session (sync
+or async), a Django connection, or a DB-API connection (psycopg, psycopg2,
+pg8000).
 """
 
 from __future__ import annotations
@@ -11,7 +12,9 @@ import importlib.util
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
+from urllib.parse import parse_qsl, urlencode
 
+from pytest_pghealth.baseline import Baseline, load_baseline, stale_entries
 from pytest_pghealth.checks import CHECKS
 from pytest_pghealth.config import ConfigError, Ignore, Settings
 from pytest_pghealth.findings import CheckError, IgnoredFinding, Report
@@ -32,7 +35,7 @@ def run_checks(
 
     ``overrides`` replace fields of ``settings`` (``enable``, ``disable``,
     ``schemas``, ``ignore``, ``ignore_framework_tables``,
-    ``sequence_remaining_percent``).
+    ``sequence_remaining_percent``, ``baseline``).
     """
     settings = (settings or Settings()).with_overrides(**overrides)
     with connect(target) as fetch:
@@ -69,9 +72,16 @@ def run_with(fetch: Fetch, settings: Settings) -> Report:
         schemas=settings.schemas,
         checks=settings.checks,
     )
-    ignores: tuple[Ignore | FrameworkIgnore, ...] = (
+    # the configured ignores first, so that their reason is the one reported
+    baseline = (
+        load_baseline(settings.baseline)
+        if settings.baseline and not settings.update_baseline
+        else None
+    )
+    ignores: tuple[Ignore | FrameworkIgnore | Baseline, ...] = (
         *settings.ignore,
         *_framework_ignores(fetch, settings, schema_filter),
+        *((baseline,) if baseline is not None else ()),
     )
     savepoints = _savepoints_work(fetch)
     for name in settings.checks:
@@ -102,6 +112,8 @@ def run_with(fetch: Fetch, settings: Settings) -> Report:
                 report.ignored.append(
                     IgnoredFinding(finding, ignore.reason, ignore.source)
                 )
+    if baseline is not None:
+        report.stale_baseline = stale_entries(baseline, report)
     return report
 
 
@@ -191,24 +203,71 @@ def _has_module(name: str) -> bool:
 def _sqlalchemy_types() -> dict[str, Any] | None:
     if not _has_module("sqlalchemy"):
         return None
-    from sqlalchemy.engine import Connection, Engine
+    from sqlalchemy.engine import URL, Connection, Engine
     from sqlalchemy.orm import Session
 
     types: dict[str, Any] = {
+        "url": URL,
         "engine": Engine,
         "connection": Connection,
         "session": Session,
     }
     try:
-        from sqlalchemy.ext.asyncio import AsyncEngine
+        from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
     except ImportError:  # pragma: no cover - present in every SQLAlchemy 2
         pass
     else:
-        types["async_engine"] = AsyncEngine
+        types["async"] = (AsyncEngine, AsyncConnection, AsyncSession)
     return types
 
 
+def _async_sync_engine(target: Any) -> Any:
+    """The synchronous ``Engine`` behind an async engine, connection or session."""
+    if hasattr(target, "sync_session"):  # AsyncSession
+        if target.bind is None:
+            # bound per mapper or table (binds=): the default bind, or an
+            # error that says there is none
+            return target.sync_session.get_bind().engine
+        target = target.bind  # an AsyncEngine or an AsyncConnection
+    return target.sync_engine
+
+
 _ASYNC_DRIVERS = {"asyncpg", "psycopg_async", "aiopg"}
+
+#: lock_timeout of the connection the checks open for an async target.
+ASYNC_LOCK_TIMEOUT = "10s"
+
+# Query parameters of an asyncpg URL that are connect() arguments of asyncpg
+# (or of SQLAlchemy's asyncpg dialect) and that no synchronous driver takes.
+_ASYNCPG_ONLY = frozenset(
+    {
+        "command_timeout",
+        "max_cacheable_statement_size",
+        "max_cached_statement_lifetime",
+        "prepared_statement_cache_size",
+        "prepared_statement_name_func",
+        "statement_cache_size",
+        "timeout",
+    }
+)
+
+
+def _sync_query(query: str, async_driver: str, sync_driver: str) -> str:
+    """An async URL's query string, for ``sync_driver``.
+
+    asyncpg's own options are dropped; its ``ssl`` becomes libpq's
+    ``sslmode`` for psycopg and psycopg2. Anything else is kept.
+    """
+    if async_driver != "asyncpg" or not query:
+        return query
+    kept = []
+    for key, value in parse_qsl(query, keep_blank_values=True):
+        if key in _ASYNCPG_ONLY:
+            continue
+        if key == "ssl" and sync_driver in ("psycopg", "psycopg2"):
+            key = "sslmode"
+        kept.append((key, value))
+    return urlencode(kept)
 
 
 def _sync_driver() -> str | None:
@@ -232,13 +291,23 @@ def connect(target: Any) -> Iterator[Fetch]:
 
     sqlalchemy = _sqlalchemy_types()
     if sqlalchemy is not None:
-        if "async_engine" in sqlalchemy and isinstance(
-            target, sqlalchemy["async_engine"]
-        ):
-            _require_postgresql(target.dialect.name)
+        if isinstance(target, sqlalchemy["url"]):
+            with _connect_url(target.render_as_string(hide_password=False)) as fetch:
+                yield fetch
+            return
+        if "async" in sqlalchemy and isinstance(target, sqlalchemy["async"]):
+            # an async engine, connection or session cannot be used from
+            # synchronous code: the checks open a connection of their own to
+            # the same URL, through a synchronous driver
+            engine = _async_sync_engine(target)
+            _require_postgresql(engine.dialect.name)
             with _connect_url(
-                target.url.render_as_string(hide_password=False)
+                engine.url.render_as_string(hide_password=False)
             ) as fetch:
+                # The caller's event loop waits while the checks run: if its
+                # own open transaction holds a lock a check needs, waiting
+                # for it would never end. Fail that check instead.
+                fetch(f"set lock_timeout = {_literal(ASYNC_LOCK_TIMEOUT)}")
                 yield fetch
             return
         if isinstance(target, sqlalchemy["engine"]):
@@ -269,8 +338,8 @@ def connect(target: Any) -> Iterator[Fetch]:
 
     raise TypeError(
         f"cannot run pghealth checks on {type(target).__name__}: pass a database URL, "
-        "a SQLAlchemy engine, connection or session, a Django connection, "
-        "or a DB-API connection"
+        "a SQLAlchemy engine, connection or session (sync or async), a Django "
+        "connection, or a DB-API connection"
     )
 
 
@@ -284,7 +353,8 @@ def _connect_url(url: str) -> Iterator[Fetch]:
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://") :]
     scheme = url.split("://", 1)[0] if "://" in url else ""
-    if scheme.partition("+")[2] in _ASYNC_DRIVERS:
+    async_driver = scheme.partition("+")[2]
+    if async_driver in _ASYNC_DRIVERS:
         # an async application URL: the checks need a synchronous driver
         driver = _sync_driver()
         if driver is None:
@@ -293,7 +363,9 @@ def _connect_url(url: str) -> Iterator[Fetch]:
                 "install psycopg, psycopg2 or pg8000"
             )
         scheme = f"postgresql+{driver}"
-        url = scheme + "://" + url.split("://", 1)[1]
+        rest, _, query = url.split("://", 1)[1].partition("?")
+        query = _sync_query(query, async_driver, driver)
+        url = f"{scheme}://{rest}" + (f"?{query}" if query else "")
     if "+" in scheme:
         # an explicit SQLAlchemy driver: postgresql+pg8000://...
         with _connect_sqlalchemy(url) as fetch:
