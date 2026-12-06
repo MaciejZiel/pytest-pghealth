@@ -9,6 +9,8 @@ from typing import Any
 #: Bumped when a key of the JSON report changes or disappears.
 JSON_FORMAT_VERSION = 1
 
+BASELINE_DOCS = "https://github.com/MaciejZiel/pytest-pghealth/blob/main/docs/configuration.md#baseline"
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -74,6 +76,9 @@ class Report:
     findings: list[Finding] = field(default_factory=list)
     ignored: list[IgnoredFinding] = field(default_factory=list)
     errors: list[CheckError] = field(default_factory=list)
+    #: ``(check, target)`` entries of the baseline that matched no finding
+    #: of a check that ran: fixed since the baseline was written.
+    stale_baseline: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -105,6 +110,9 @@ class Report:
                 for i in data.get("ignored", [])
             ],
             errors=[CheckError(e["check"], e["error"]) for e in data.get("errors", [])],
+            stale_baseline=[
+                (e["check"], e["target"]) for e in data.get("stale_baseline", [])
+            ],
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -121,6 +129,10 @@ class Report:
             "findings": [f.to_dict() for f in self.findings],
             "ignored": [i.to_dict() for i in self.ignored],
             "errors": [{"check": e.check, "error": e.error} for e in self.errors],
+            "stale_baseline": [
+                {"check": check, "target": target}
+                for check, target in self.stale_baseline
+            ],
         }
 
     def to_json(self) -> str:
@@ -137,6 +149,14 @@ class Report:
             parts.append(f"{len(self.ignored)} ignored")
         if self.errors:
             parts.append(_plural(len(self.errors), "failed check"))
+        if self.stale_baseline:
+            parts.append(
+                _plural(
+                    len(self.stale_baseline),
+                    "stale baseline entry",
+                    "stale baseline entries",
+                )
+            )
         version = f"PostgreSQL {self.server_version}, " if self.server_version else ""
         return f"{version}{schemas}: {', '.join(parts)}"
 
@@ -151,6 +171,15 @@ class Report:
         for error in self.errors:
             lines.append("")
             lines.append(f"{error.check}: the check failed: {error.error}")
+        if self.stale_baseline:
+            lines.append("")
+            lines.append(
+                f"{_plural(len(self.stale_baseline), 'baseline entry', 'baseline entries')} "
+                "no longer found (fixed?); write the baseline again to drop them:"
+            )
+            lines.extend(
+                f"  {check}: {target}" for check, target in self.stale_baseline
+            )
         if self.findings:
             first = self.findings[0]
             lines.append("")
@@ -161,6 +190,11 @@ class Report:
             lines.append(f"  check = {json.dumps(first.check)}")
             lines.append(f"  object = {json.dumps(_glob_escape(first.target))}")
             lines.append('  reason = "why this is fine here"')
+            if len(self.findings) > 1:
+                lines.append(
+                    "or accept every current finding with a baseline file: "
+                    f"{BASELINE_DOCS}"
+                )
         return "\n".join(lines)
 
 
@@ -176,5 +210,7 @@ def _indent_fix(fix: str) -> list[str]:
     return out
 
 
-def _plural(count: int, word: str) -> str:
-    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+def _plural(count: int, word: str, plural: str | None = None) -> str:
+    if count == 1:
+        return f"{count} {word}"
+    return f"{count} {plural or word + 's'}"

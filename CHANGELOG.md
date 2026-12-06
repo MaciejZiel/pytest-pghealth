@@ -7,8 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
 ### Added
 
+- A baseline file of accepted findings, for adopting the checks on a schema
+  that already has many: `baseline` in `[tool.pghealth]` (or
+  `--pghealth-baseline`, `pghealth --baseline`), written by
+  `pytest --pghealth-update-baseline` or `pghealth --update-baseline`. A
+  finding in the baseline is reported as ignored; an entry whose finding is
+  gone is listed as stale (`Report.stale_baseline`, `stale_baseline` in the
+  JSON report) until the baseline is written again. See
+  [docs/configuration.md](docs/configuration.md#baseline).
+- `run_checks`, the `pghealth` fixture and `pghealth_session.register`
+  accept a SQLAlchemy `URL` object, `AsyncConnection` and `AsyncSession`,
+  besides the `AsyncEngine` they took already; the checks connect to the
+  same URL through a synchronous driver, with a 10-second `lock_timeout`.
 - Three checks ported from pg-index-health-sql, on by default:
   `nullable_foreign_key_column` (foreign keys with two or more nullable
   columns under the default `MATCH SIMPLE`, which skips the check of a row
@@ -18,9 +32,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Sixteen checks run by default (thirteen before).
+- [Real projects](docs/real-projects.md): Airflow 3.4.0, MLflow 3.18.0 and
+  Saleor 3.23.51 join the trials (seven projects, 551 findings, none a
+  false positive with 0.4.0), and the workflow keeps each migrated schema.
+- CI tests every supported PostgreSQL, 14 to 18 (only 14 and 18 before),
+  Python 3.11 to 3.15, and the built wheel and sdist installed on their own.
 
 ### Fixed
 
+- `foreign_key_without_index` accepts a partial index whose predicate is
+  `IS NOT NULL` on the foreign key's columns (`WHERE customer_id IS NOT
+  NULL`): every lookup the foreign key makes implies that predicate, so the
+  planner uses the index. Three of Saleor's four findings were such indexes.
+- `nullable_unique_column` skips a nullable column whose NULL rows another
+  unique index keeps unique: `UNIQUE (country, tax_class_id)` next to a
+  unique index on `(country) WHERE tax_class_id IS NULL`, the usual fix
+  before `NULLS NOT DISTINCT` (found in Saleor).
+- An async URL with asyncpg's own options (`?ssl=require`,
+  `prepared_statement_cache_size=...`) failed with the synchronous driver
+  the checks use: those options are dropped, and `ssl` becomes `sslmode`
+  for psycopg and psycopg2.
 - The configuration docs said every check but `btree_index_on_array` runs
   by default; `timestamp_without_time_zone` is off by default too.
 
@@ -112,7 +143,8 @@ The first release.
   schemas, ignores with a required reason, the sequence threshold, and a JSON
   report (`--pghealth-json`).
 
-[Unreleased]: https://github.com/MaciejZiel/pytest-pghealth/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/MaciejZiel/pytest-pghealth/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/MaciejZiel/pytest-pghealth/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/MaciejZiel/pytest-pghealth/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/MaciejZiel/pytest-pghealth/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/MaciejZiel/pytest-pghealth/releases/tag/v0.1.0

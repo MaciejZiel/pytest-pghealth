@@ -1,8 +1,8 @@
 name: Real projects
 
 # Runs every check against the migrated schemas of open-source projects
-# (docs/real-projects.md). Manual or from realworld/* branches only: the
-# repository is private and Actions minutes are limited.
+# (docs/real-projects.md). Manual or from realworld/* branches only: each
+# project takes minutes to install and migrate.
 on:
   workflow_dispatch:
   push:
@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [fastapi-template, prefect, netbox, wagtail]
+        project: [fastapi-template, prefect, netbox, wagtail, airflow, mlflow, saleor]
     services:
       postgres:
         image: postgres:18
@@ -58,6 +58,9 @@ jobs:
           # dependencies as they were on the day of docs/real-projects.md
           # (the FastAPI template has its own uv.lock)
           pinned="--exclude-newer 2026-11-15T17:00:00Z"
+          # the same for the projects added in 0.4.0 (Saleor has its own uv.lock,
+          # Airflow its constraints file)
+          pinned_new="--exclude-newer 2026-12-06T00:00:00Z"
           case "$PROJECT" in
             fastapi-template)
               fetch https://github.com/fastapi/full-stack-fastapi-template aabb90126964a164e02aff39e7c385bb0598236d
@@ -123,10 +126,44 @@ jobs:
           PY
               "$work/venv/bin/python" manage.py migrate --no-input
               ;;
+            airflow)
+              uv venv "$work/venv" -p 3.12
+              # Airflow's own constraints file pins every dependency of the release
+              curl -fsSL -o "$work/constraints.txt" \
+                https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt
+              uv pip install --python "$work/venv" "apache-airflow[postgres]==3.4.0" -c "$work/constraints.txt"
+              uv pip show --python "$work/venv" apache-airflow | head -2
+              export AIRFLOW_HOME="$work/airflow"
+              export AIRFLOW__CORE__LOAD_EXAMPLES=False
+              export AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://postgres:pg@localhost:5432/project
+              "$work/venv/bin/airflow" db migrate
+              ;;
+            mlflow)
+              uv venv "$work/venv" -p 3.12
+              uv pip install $pinned_new --python "$work/venv" mlflow==3.18.0 "psycopg[binary]"
+              uv pip show --python "$work/venv" mlflow | head -2
+              # the tracking store creates its tables and runs its Alembic
+              # migrations on first use, as `mlflow server` does
+              "$work/venv/bin/python" -c '
+          import sys
+          from mlflow.store.tracking.sqlalchemy_store import SqlAlchemyStore
+          SqlAlchemyStore(sys.argv[1], sys.argv[2])
+          ' postgresql://postgres:pg@localhost:5432/project "$work/artifacts"
+              ;;
+            saleor)
+              fetch https://github.com/saleor/saleor c40801a170d1079846b7fad399e4237617be3fb8
+              cd "$work/src"
+              export UV_PYTHON=3.12
+              uv sync --locked --no-dev
+              export DATABASE_URL=postgres://postgres:pg@localhost:5432/project
+              export SECRET_KEY=realworld-trial-not-a-secret
+              uv run --no-sync python manage.py migrate --no-input
+              ;;
           esac
       - name: Check the schema
         env:
           PROJECT: ${{ matrix.project }}
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           uv sync
@@ -137,6 +174,10 @@ jobs:
           # the same database through the read-only CLI, as against staging
           uv run --no-sync pghealth "$url" --no-config --enable all --warn \
             --json "realworld-out/$PROJECT.cli.json" | tail -n 1
+          # the schema itself, to read each finding against (pg_dump from the
+          # service container, so its version matches the server's)
+          docker exec "$POSTGRES_CONTAINER" pg_dump -U postgres --schema-only --no-owner project \
+            > "realworld-out/$PROJECT.schema.sql"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
