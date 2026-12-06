@@ -22,6 +22,7 @@ usage error.
 | `json` | path | none | `--pghealth-json PATH` |
 | `ignore` | array of tables | none | |
 | `ignore_framework_tables` | bool, or list of package names | `true` | |
+| `baseline` | path, relative to `pyproject.toml` | none | `--pghealth-baseline PATH`, `--pghealth-update-baseline` |
 
 `--pghealth-enable` and `--pghealth-disable` add to the lists in the file.
 
@@ -115,6 +116,63 @@ matches a table of your own called `auth_tokens`.
 An ignore in `pyproject.toml` is checked before the built-in framework
 list, so its reason is the one reported.
 
+## Baseline
+
+A schema that has grown for years can have hundreds of findings on the
+first run: Saleor has 202, NetBox 208 (see [real projects](real-projects.md)).
+Rather than fix them all or write an ignore for each before turning the
+checks on, write them to a baseline file and fail only on new findings:
+
+```toml
+[tool.pghealth]
+session = true
+baseline = "pghealth-baseline.json"   # relative to this pyproject.toml
+```
+
+```bash
+pytest --pghealth-update-baseline       # runs the tests, writes every finding to the baseline
+git add pghealth-baseline.json
+```
+
+From then on, a finding listed in the baseline is reported as ignored
+(reason "in the baseline", source the file), and any other finding fails
+the run as before. The file lists one finding per line, sorted, as its
+check and target:
+
+```json
+{
+  "format": 1,
+  "tool": "pytest-pghealth",
+  "findings": [
+    {"check": "foreign_key_without_index", "target": "public.item.item_owner_id_fkey"},
+    {"check": "overlapping_index", "target": "public.log.ix_log__flow_run_id"}
+  ]
+}
+```
+
+so a pull request that adds a finding to it shows that in review. When a
+finding is fixed, its entry is stale: the run still passes, and the report
+lists it (`1 stale baseline entry`) until the baseline is written again.
+An entry is stale only if this run could have seen its finding: entries of
+a check that is turned off or failed, or of a schema outside `schemas`, are
+never stale.
+
+`--pghealth-update-baseline` turns the session check on, runs it without
+the baseline and writes its findings to the file instead of failing on
+them; the findings your ignores and the [framework-owned
+tables](#framework-owned-tables) skip are not written. Entries this run
+could not check (a check turned off, a schema outside `schemas`) are kept
+as they are. It does not write the file when a check failed to run, since
+the next run would report all that check's findings as new. A test's own
+`pghealth.assert_healthy` uses the baseline as it is, and the JSON report
+of the run (`--pghealth-json`) lists every finding, baseline or not. The `pghealth`
+command takes `--baseline PATH` and `--update-baseline` the same way. A
+missing or broken baseline file, or one that names an unknown check, stops
+pytest with a usage error.
+
+The baseline is for findings you have not looked at yet. A finding you
+have decided to keep belongs in an [ignore](#ignores), with the reason.
+
 ## Framework-owned tables
 
 Frameworks and third-party packages bring tables your migrations do not
@@ -191,12 +249,15 @@ to the directory pytest was started in; missing directories are created:
     }
   ],
   "ignored": [],
-  "errors": []
+  "errors": [],
+  "stale_baseline": []
 }
 ```
 
 Each entry of `ignored` is a finding plus its `reason` and `source` (the
-file and position of the ignore, or the built-in framework list).
+file and position of the ignore, the built-in framework list, or the
+baseline). `stale_baseline` lists the baseline's entries that no finding
+matched, as `check` and `target`.
 `format` changes when a key changes meaning or disappears. From code,
 `Report.to_json()` gives the same document.
 
@@ -213,11 +274,25 @@ report.errors  # list of CheckError(check, error): a query that failed
 print(report.format())
 ```
 
-`run_checks` accepts a URL, a SQLAlchemy `Engine`, `Connection`, `Session` or
-`AsyncEngine` (checked through a synchronous driver: psycopg, psycopg2 or
-pg8000), a Django connection, or any DB-API connection. It only reads the
-catalog; on a connection you pass in, it runs in whatever transaction that
-connection has open, and wraps each check in a savepoint, so a check that
-fails (for example on a privilege) leaves that transaction usable. A URL
-with an async driver (`postgresql+asyncpg://`) is checked through a
-synchronous one.
+`run_checks` accepts a URL (a string or a SQLAlchemy `URL`), a SQLAlchemy
+`Engine`, `Connection` or `Session`, a SQLAlchemy `AsyncEngine`,
+`AsyncConnection` or `AsyncSession`, a Django connection, or any DB-API
+connection. It only reads the catalog; on a connection you pass in, it runs
+in whatever transaction that connection has open, and wraps each check in a
+savepoint, so a check that fails (for example on a privilege) leaves that
+transaction usable.
+
+Async objects cannot be used from the synchronous checks, so for an
+`AsyncEngine`, `AsyncConnection` or `AsyncSession` the checks open a
+connection of their own to the same URL, through a synchronous driver
+(psycopg, psycopg2, or pg8000 with SQLAlchemy). That connection sees what
+is committed: a schema created inside the async connection's open
+transaction is not there yet. Its `lock_timeout` is 10 seconds, so a check
+that waits for a lock your own open transaction holds fails instead of
+waiting forever for an event loop that cannot go on. A URL with an async
+driver (`postgresql+asyncpg://`) is checked the same way; asyncpg's own URL
+options (`prepared_statement_cache_size`, `command_timeout`, ...) are
+dropped, and its `ssl` becomes libpq's `sslmode` for psycopg and psycopg2.
+Options that SQLAlchemy takes as `connect_args` are not part of the URL and
+do not carry over: pass a URL that works with the synchronous driver if
+yours needs them.
