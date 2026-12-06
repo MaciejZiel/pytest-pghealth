@@ -36,6 +36,41 @@ def test_foreign_key_without_index(schema):
     schema.apply_all("foreign_key_without_index")
 
 
+def test_foreign_key_with_an_is_not_null_partial_index(schema):
+    schema.sql(
+        "create table parent (id bigint primary key)",
+        "create table p2 (a int, b int, primary key (a, b))",
+        # covered: the predicate is IS NOT NULL on the key's columns
+        "create table c1 (id int primary key, parent_id bigint references parent)",
+        "create index c1_parent on c1 (parent_id) where parent_id is not null",
+        "create table c2 (id int primary key, a int, b int, foreign key (a, b) references p2)",
+        "create index on c2 (a, b) where a is not null and b is not null",
+        "create table c3 (id int primary key, a int, b int, foreign key (a, b) references p2)",
+        "create index on c3 (b, a) where b is not null",
+        'create table "C 4" (id int primary key, "Parent Id" bigint references parent)',
+        'create index on "C 4" ("Parent Id") where "Parent Id" is not null',
+        # not covered: another column's IS NOT NULL, OR, or another condition
+        "create table c5 (id int primary key, x int, parent_id bigint references parent)",
+        "create index on c5 (parent_id) where x is not null",
+        "create table c6 (id int primary key, a int, b int, foreign key (a, b) references p2)",
+        "create index on c6 (a, b) where a is not null or b is not null",
+        "create table c7 (id int primary key, x int, parent_id bigint references parent)",
+        "create index on c7 (parent_id) where parent_id is not null and x > 0",
+    )
+    assert schema.targets("foreign_key_without_index") == [
+        "c5.c5_parent_id_fkey",
+        "c6.c6_a_b_fkey",
+        "c7.c7_parent_id_fkey",
+    ]
+    # the planner uses such an index for the lookup a delete in parent makes
+    plan = schema.sql(
+        "set enable_seqscan = off",
+        "explain select 1 from only c1 x where 42 operator(pg_catalog.=) parent_id"
+        " for key share of x",
+    )
+    assert "c1_parent" in "\n".join(str(row[0]) for row in plan)
+
+
 def test_foreign_key_on_partitioned_table(schema):
     schema.sql(
         "create table sensor (id bigint primary key)",
@@ -224,6 +259,40 @@ def test_nullable_unique_column(schema):
     assert finding.object == "nu_tenant_id_email_key"
     assert "tenant_id" in finding.message
     schema.apply_all("nullable_unique_column")
+
+
+def test_nullable_unique_column_with_a_unique_index_for_the_nulls(schema):
+    schema.sql(
+        # the usual fix before NULLS NOT DISTINCT: a second, partial unique
+        # index for the rows where the nullable column is NULL
+        "create table rate (id int primary key, country text not null, tax_class int,"
+        " constraint rate_uniq unique (country, tax_class))",
+        "create unique index rate_null on rate (country) where tax_class is null",
+        # two nullable columns, each with its own index for its NULLs
+        "create table two (id int primary key, a text not null, b int, c int,"
+        " constraint two_uniq unique (a, b, c))",
+        "create unique index two_b on two (a) where b is null",
+        # not enough: the index for NULLs is not unique, has a nullable key
+        # column, or covers another column
+        "create table nu1 (id int primary key, x text not null, y int, constraint nu1_uniq unique (x, y))",
+        "create index nu1_null on nu1 (x) where y is null",
+        "create table nu2 (id int primary key, x text, y int, constraint nu2_uniq unique (x, y))",
+        "create unique index nu2_null on nu2 (x) where y is null",
+        "create table nu3 (id int primary key, x text not null, y int, z int not null,"
+        " constraint nu3_uniq unique (x, y))",
+        "create unique index nu3_null on nu3 (z) where y is null",
+    )
+    findings = {f.object: f for f in schema.check("nullable_unique_column")}
+    assert sorted(findings) == ["nu1_uniq", "nu2_uniq", "nu3_uniq", "two_uniq"]
+    # two_b has the NULLs of b; those of c are still let in
+    assert "column(s) c:" in findings["two_uniq"].message
+    assert "column(s) x, y:" in findings["nu2_uniq"].message
+    # the index for the NULLs works: a duplicate is refused
+    with pytest.raises(DBAPIError, match="rate_null"):
+        schema.sql(
+            "insert into rate values (1, 'PL', null)",
+            "insert into rate values (2, 'PL', null)",
+        )
 
 
 def test_not_valid_constraint(schema):
