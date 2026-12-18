@@ -75,6 +75,8 @@ GRANT pg_read_all_data TO pghealth;   -- optional: for sequence_near_overflow
 | `--include-framework-tables` | also report findings on [framework-owned tables](configuration.md#framework-owned-tables) |
 | `--format text\|json\|github` | the output on stdout (default `text`) |
 | `--json PATH` | also write the JSON report to `PATH` |
+| `--baseline PATH` | accept the findings listed in this [baseline file](configuration.md#baseline); default `baseline` in `[tool.pghealth]` |
+| `--update-baseline` | write the findings to the baseline file instead of reporting them, and exit 0 (2 if a check failed to run) |
 | `--warn` | exit 0 even when there are findings (a check that failed still exits 1) |
 | `--statement-timeout DURATION` | per check (default `60s`) |
 | `--list-checks` | list the checks and the active ignores, and exit |

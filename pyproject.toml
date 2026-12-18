@@ -62,6 +62,9 @@ pghealth = "pytest_pghealth.plugin"
 
 [dependency-groups]
 dev = [
+    # SQLAlchemy async engines, connections and sessions as targets: asyncpg
+    # (Apache-2.0) and, through sqlalchemy[asyncio], greenlet (MIT).
+    "asyncpg>=0.30",
     "coverage[toml]",
     "mypy",
     # PostgreSQL driver for the tests (BSD-3-Clause). psycopg and psycopg2 are
@@ -70,7 +73,7 @@ dev = [
     # tests/test_xdist.py: the session check under pytest-xdist (MIT; execnet, MIT).
     "pytest-xdist>=3.5",
     "ruff",
-    "sqlalchemy>=2.0",
+    "sqlalchemy[asyncio]>=2.0",
 ]
 # The Django integration tests (tests/django_project), run by one CI job.
 # Not in dev: pytest-django is a pytest plugin that every session would load.

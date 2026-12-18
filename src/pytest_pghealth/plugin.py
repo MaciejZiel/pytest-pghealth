@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 from collections.abc import Generator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from pytest_pghealth.baseline import display_path, load_baseline, update_baseline
 from pytest_pghealth.config import (
     ConfigError,
     Settings,
@@ -31,6 +32,9 @@ class _SessionState:
     fixtures: dict[str, Any] = field(default_factory=dict)
     ran: bool = False
     report: Report | None = None
+    # --pghealth-update-baseline: the entries written, and how many of them
+    # were kept from the file because this run could not check them
+    baseline_written: tuple[int, int] | None = None
     source: str | None = None
     error: str | None = None
     # why nothing was checked, and whether that fails the run
@@ -55,8 +59,8 @@ class PgHealth:
     Both methods take the target to check (a URL, a SQLAlchemy engine,
     connection or session, a Django connection, or a DB-API connection) and
     keyword overrides of the project settings: ``enable``, ``disable``,
-    ``schemas``, ``ignore``, ``ignore_framework_tables`` and
-    ``sequence_remaining_percent``.
+    ``schemas``, ``ignore``, ``ignore_framework_tables``,
+    ``sequence_remaining_percent`` and ``baseline``.
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -127,6 +131,18 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="write the session check's report as JSON to PATH",
     )
     group.addoption(
+        "--pghealth-baseline",
+        metavar="PATH",
+        help="accept the findings listed in this baseline file (default: baseline in [tool.pghealth])",
+    )
+    group.addoption(
+        "--pghealth-update-baseline",
+        action="store_true",
+        default=False,
+        help="run the session check and write its findings to the baseline file, "
+        "instead of failing on them",
+    )
+    group.addoption(
         "--pghealth-list-checks",
         action="store_true",
         default=False,
@@ -150,19 +166,37 @@ def _pyproject_path(config: pytest.Config) -> Path:
 def _settings_from(config: pytest.Config) -> Settings:
     settings = load_pyproject(_pyproject_path(config))
     option = config.option
+    baseline = option.pghealth_baseline
+    update = option.pghealth_update_baseline
+    if update and not (baseline or settings.baseline):
+        raise ConfigError(
+            "--pghealth-update-baseline needs a baseline file: "
+            "baseline in [tool.pghealth] or --pghealth-baseline PATH"
+        )
     return settings.with_command_line(
         option.pghealth_enable, option.pghealth_disable
     ).with_overrides(
-        session=option.pghealth,
+        # updating the baseline is a session check that was asked for
+        session=True if update else option.pghealth,
         url=option.pghealth_url,
         json=option.pghealth_json,
         warn_only=option.pghealth_warn,
+        # relative to the directory pytest was started in, as --pghealth-json
+        baseline=(
+            str(config.invocation_params.dir / Path(baseline).expanduser())
+            if baseline
+            else None
+        ),
+        update_baseline=update or None,
     )
 
 
 def pytest_configure(config: pytest.Config) -> None:
     try:
-        config.stash[SETTINGS_KEY] = _settings_from(config)
+        settings = _settings_from(config)
+        if settings.baseline and not settings.update_baseline:
+            load_baseline(settings.baseline)  # a missing or broken file stops here
+        config.stash[SETTINGS_KEY] = settings
     except ConfigError as error:
         raise pytest.UsageError(f"pytest-pghealth: {error}") from error
     config.stash[STATE_KEY] = _SessionState()
@@ -171,7 +205,18 @@ def pytest_configure(config: pytest.Config) -> None:
 @pytest.fixture
 def pghealth(pytestconfig: pytest.Config) -> PgHealth:
     """Run the schema checks from a test: ``pghealth.assert_healthy(engine)``."""
-    return PgHealth(pytestconfig.stash[SETTINGS_KEY])
+    # --pghealth-update-baseline rewrites the baseline from the session
+    # check; a test's own check keeps using the baseline as it is, if there
+    # is one yet
+    settings = pytestconfig.stash[SETTINGS_KEY]
+    if settings.update_baseline:
+        exists = settings.baseline is not None and Path(settings.baseline).is_file()
+        settings = replace(
+            settings,
+            update_baseline=False,
+            baseline=settings.baseline if exists else None,
+        )
+    return PgHealth(settings)
 
 
 @pytest.fixture(scope="session")
@@ -184,7 +229,11 @@ def pytest_report_header(config: pytest.Config) -> str | None:
     settings = config.stash.get(SETTINGS_KEY, None)
     if settings is None or not settings.session:
         return None
-    return f"pghealth: session check on, {len(settings.checks)} checks"
+    header = f"pghealth: session check on, {len(settings.checks)} checks"
+    if settings.baseline:
+        verb = "updating" if settings.update_baseline else "with"
+        header += f", {verb} the baseline {display_path(settings.baseline)}"
+    return header
 
 
 _DJANGO_FIXTURES = ("django_db_setup", "django_db_blocker")
@@ -232,9 +281,11 @@ def _asked_on_command_line(config: pytest.Config) -> bool:
 
     Such a run asks for a check, so checking nothing fails it. Enabled by
     ``session = true`` or addopts, a run of a subset of the tests that never
-    touches the database only says so.
+    touches the database only says so. ``--pghealth-update-baseline`` asks
+    for a check as well.
     """
-    return "--pghealth" in config.invocation_params.args
+    args = config.invocation_params.args
+    return "--pghealth" in args or "--pghealth-update-baseline" in args
 
 
 def merge_reports(reports: list[Report]) -> Report:
@@ -263,6 +314,9 @@ def merge_reports(reports: list[Report]) -> Report:
             i for i in report.ignored if first(("i", i.finding.check, i.finding.target))
         )
         merged.errors.extend(e for e in report.errors if first(("e", e.check, e.error)))
+    # a baseline entry is stale only if no report has its finding
+    stale = [set(report.stale_baseline) for report in reports]
+    merged.stale_baseline = sorted(set.intersection(*stale)) if stale else []
     return merged
 
 
@@ -390,6 +444,22 @@ def _session_check_once(session: pytest.Session) -> None:
             path.write_text(state.report.to_json(), encoding="utf-8")
         except OSError as error:
             state.error = f"cannot write the JSON report: {error}"
+    if state.report is not None and settings.update_baseline and settings.baseline:
+        _update_baseline(state, state.report, settings.baseline)
+
+
+def _update_baseline(state: _SessionState, report: Report, path: str) -> None:
+    if state.error is not None or report.errors:
+        # a baseline without the findings of a failed check (or of a failed
+        # xdist worker) would report them all as new next time
+        state.error = "the baseline was not written: " + (
+            state.error or f"{len(report.errors)} check(s) failed to run"
+        )
+        return
+    try:
+        state.baseline_written = update_baseline(path, report)
+    except (OSError, ConfigError) as error:
+        state.error = f"cannot write the baseline: {error}"
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -441,6 +511,8 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> Generator[
                 state.report is not None
                 and not state.report.ok
                 and not settings.warn_only
+                # the findings were just written to the baseline
+                and state.baseline_written is None
             )
         )
         if failed and session.exitstatus == pytest.ExitCode.OK:
@@ -482,9 +554,27 @@ def pytest_terminal_summary(terminalreporter: Any, config: pytest.Config) -> Non
     report = state.report
     if report is None:
         return
+    if state.baseline_written is not None and settings.baseline:
+        written, kept = state.baseline_written
+        write.section("pghealth", sep="=", green=True)
+        write.line(f"{report.summary()} ({state.source})", green=True)
+        write.line(
+            f"wrote {written} finding(s) to the baseline "
+            f"{display_path(settings.baseline)}; from now on they are reported as ignored",
+            green=True,
+        )
+        if kept:
+            write.line(
+                f"({kept} of them kept from the file: their check or schema "
+                "was not part of this run)",
+                green=True,
+            )
+        return
     if report.ok:
         write.section("pghealth", sep="=", green=True)
         write.line(f"{report.summary()} ({state.source})", green=True)
+        for line in report.format().splitlines()[1:]:
+            write.line(line)  # stale baseline entries, if any
         return
     colour = {"yellow": True} if settings.warn_only else {"red": True}
     write.section("pghealth", sep="=", bold=True, **colour)

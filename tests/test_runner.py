@@ -3,6 +3,14 @@ import json
 import pytest
 
 from fakedb import FK_ROW, NO_PK_ROW, FakeConnection
+
+try:
+    # Imported at collection: a dialect imported first inside a pytester
+    # in-process run is dropped from sys.modules afterwards, and importing it
+    # again warns that its SQL functions are registered twice.
+    import sqlalchemy.dialects.postgresql  # noqa: F401
+except ImportError:
+    pass
 from pytest_pghealth import ConfigError, Ignore, Settings, run_checks
 from pytest_pghealth.runner import connect
 
@@ -50,6 +58,7 @@ def test_placeholders_are_filled():
     assert "nsp.nspname in ('public', 'o''brien')" in joined
     assert "<= 7.5000" in joined
     assert "pi.indnullsnotdistinct" in joined
+    assert "other.indnullsnotdistinct or" in joined
     assert "c.conenforced and" in joined
 
 
@@ -131,6 +140,90 @@ def test_async_url_gets_a_sync_driver(monkeypatch):
     monkeypatch.setattr(runner, "_sync_driver", lambda: None)
     with pytest.raises(ConfigError, match="async driver"):
         run_checks("postgresql+asyncpg://u:p@db/app")
+
+
+def test_sqlalchemy_url_and_async_targets_connect_by_url(monkeypatch):
+    sqlalchemy = pytest.importorskip("sqlalchemy")
+    pytest.importorskip("asyncpg")
+    from contextlib import contextmanager
+
+    from sqlalchemy.ext.asyncio import (
+        AsyncConnection,
+        AsyncSession,
+        create_async_engine,
+    )
+
+    from pytest_pghealth import runner
+
+    seen = []
+
+    @contextmanager
+    def fake_connect(url):
+        seen.append(url)
+        yield runner._dbapi_fetch(FakeConnection())
+
+    monkeypatch.setattr(runner, "_connect_url", fake_connect)
+    url = sqlalchemy.engine.make_url("postgresql+asyncpg://u:p%40ss@db/app")
+    engine = create_async_engine(url)
+    try:
+        # nothing here connects: the async objects only give their URL
+        for target in (url, engine, AsyncConnection(engine), AsyncSession(engine)):
+            assert run_checks(target).ok
+    finally:
+        engine.sync_engine.dispose()
+    # the password is kept (and escaped); the async driver is swapped later
+    assert seen == ["postgresql+asyncpg://u:p%40ss@db/app"] * 4
+
+
+def test_async_targets_get_a_lock_timeout(monkeypatch):
+    pytest.importorskip("asyncpg")
+    from contextlib import contextmanager
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from pytest_pghealth import runner
+
+    connection = FakeConnection()
+
+    @contextmanager
+    def fake_connect(url):
+        yield runner._dbapi_fetch(connection)
+
+    monkeypatch.setattr(runner, "_connect_url", fake_connect)
+    engine = create_async_engine("postgresql+asyncpg://u@db/app")
+    try:
+        run_checks(engine)
+    finally:
+        engine.sync_engine.dispose()
+    assert connection.queries[0] == "set lock_timeout = '10s'"
+
+
+@pytest.mark.parametrize(
+    ("driver", "query", "expected"),
+    [
+        ("psycopg", "ssl=require&prepared_statement_cache_size=0", "sslmode=require"),
+        ("pg8000", "ssl=require&command_timeout=5", "ssl=require"),
+        ("psycopg2", "application_name=app", "application_name=app"),
+        ("psycopg", "", ""),
+    ],
+)
+def test_asyncpg_url_options_for_a_sync_driver(monkeypatch, driver, query, expected):
+    from contextlib import contextmanager
+
+    from pytest_pghealth import runner
+
+    seen = []
+
+    @contextmanager
+    def fake_connect(url):
+        seen.append(url)
+        yield runner._dbapi_fetch(FakeConnection())
+
+    monkeypatch.setattr(runner, "_connect_sqlalchemy", fake_connect)
+    monkeypatch.setattr(runner, "_sync_driver", lambda: driver)
+    run_checks("postgresql+asyncpg://u:p@db/app" + (f"?{query}" if query else ""))
+    suffix = f"?{expected}" if expected else ""
+    assert seen == [f"postgresql+{driver}://u:p@db/app{suffix}"]
 
 
 def test_overrides_are_validated():

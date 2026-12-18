@@ -63,8 +63,9 @@ select distinct on (a.indexrelid)
     b.index_name as covering_index_name,
     /* a foreign key on exactly the shorter index's columns, if any (Django
        creates such an index per ForeignKey). Only for a non-partial pair:
-       a partial index serves no foreign key (foreign_key_without_index uses
-       the same rule), so then nothing is said about covering one. */
+       a partial index serves a foreign key only in the narrow case of an
+       IS NOT NULL predicate on its columns (see foreign_key_without_index),
+       so for a partial pair nothing is said about covering one. */
     case when a.predicate = '' then (
         select c.conname::text
         from pg_catalog.pg_constraint c

@@ -49,6 +49,33 @@ def test_urls(schema):
     ) == expected(schema)
 
 
+def test_async_engine_connection_and_session(schema):
+    import asyncio
+
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+    schema.sql(*FK_SCHEMA)
+    url = make_url(URL).set(drivername="postgresql+asyncpg")
+
+    async def check_each() -> list[list[str]]:
+        engine = create_async_engine(url)
+        try:
+            # the checks are synchronous: called from async code, they block
+            # the event loop while they run, as any sync call does
+            results = [targets(engine, schema)]
+            async with engine.connect() as connection:
+                results.append(targets(connection, schema))
+                async with AsyncSession(bind=connection) as session:
+                    results.append(targets(session, schema))
+            async with AsyncSession(engine) as session:
+                results.append(targets(session, schema))
+            return results
+        finally:
+            await engine.dispose()
+
+    assert asyncio.run(check_each()) == [expected(schema)] * 4
+
+
 def test_dbapi_connection(schema):
     import pg8000.dbapi
 

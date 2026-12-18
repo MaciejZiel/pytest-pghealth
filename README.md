@@ -72,8 +72,8 @@ through SQLAlchemy); it does not install one. PostgreSQL 14 to 18 are tested.
 ### A test that checks the schema
 
 The `pghealth` fixture takes whatever your suite already has: a SQLAlchemy
-engine, connection or session (async engines too), a Django connection, a
-DB-API connection or a URL.
+engine, connection or session (sync or async), a Django connection, a
+DB-API connection or a URL (a string or a SQLAlchemy `URL`).
 
 ```python
 def test_schema_is_healthy(pghealth, engine):
@@ -130,6 +130,25 @@ database just says so.
 
 `pytest --pghealth-list-checks` lists the checks and which of them run with
 your configuration, and every active ignore with the file it comes from.
+
+### On a schema with many findings
+
+A schema that has grown for years can have hundreds of findings on the
+first run. Write them to a baseline file and fail only on new ones:
+
+```toml
+[tool.pghealth]
+session = true
+baseline = "pghealth-baseline.json"
+```
+
+```bash
+pytest --pghealth-update-baseline   # writes every current finding to the file
+```
+
+A finding in the baseline is reported as ignored; a fixed one shows up as a
+stale entry until the baseline is written again.
+[Details](docs/configuration.md#baseline).
 
 ### From any code
 
@@ -201,23 +220,29 @@ same column, which `overlapping_index` reports and names the foreign key
 
 ## On real projects
 
-The checks of 0.3.0 ran against the migrated schemas of four open-source projects;
+The checks of 0.4.0 ran against the migrated schemas of seven open-source projects;
 every finding was read and classified ([details](docs/real-projects.md)):
 
 | Project | Findings | True | Debatable | False positive | Skipped (framework-owned) |
 |---|---|---|---|---|---|
 | full-stack-fastapi-template (SQLModel) | 1 | 1 | 0 | 0 | 0 |
 | Prefect 3.9.3 (SQLAlchemy) | 31 | 27 | 4 | 0 | 0 |
+| Airflow 3.4.0 (SQLAlchemy) | 67 | 50 | 17 | 0 | 0 |
+| MLflow 3.18.0 (SQLAlchemy) | 46 | 44 | 2 | 0 | 0 |
 | NetBox (Django) | 208 | 164 | 44 | 0 | 9 |
 | Wagtail 8.1 (Django) | 0 | 0 | 0 | 0 | 69 |
+| Saleor 3.23.51 (Django) | 198 | 91 | 107 | 0 | 8 |
 
 The FastAPI template's `item.owner_id` has no index, so deleting a user
-scans every item; Prefect has nine unindexed foreign keys, a duplicate index,
-twelve redundant ones and five `json` columns. A new Wagtail site has nothing
-of its own to report: all 69 findings of 0.2.0 were on Wagtail's and
-Django's own tables. "Debatable" findings are right about the catalog
-but may be intended: NULL meaning "not applicable" in a unique constraint,
-`integer` keys on small lookup tables.
+scans every item. MLflow's `runs` table has no index on `experiment_id`,
+so listing an experiment's runs reads all of them. Prefect has nine
+unindexed foreign keys, a duplicate index, twelve redundant ones and five
+`json` columns. Saleor's webhook delivery and order event tables have
+`integer` keys. A new Wagtail site has nothing of its own to report. Saleor
+also had the first false positives of these trials, four of them, fixed in
+0.4.0. "Debatable" findings are right about the catalog but may be
+intended: NULL meaning "not applicable" in a unique constraint, `integer`
+keys on small lookup tables.
 
 ## Configuration
 
@@ -230,6 +255,7 @@ disable = ["int4_primary_key"]      # or --pghealth-disable
 enable = ["btree_index_on_array"]   # or --pghealth-enable; "all" for every check
 sequence_remaining_percent = 10     # default 20
 ignore_framework_tables = true      # default; false, or a list of packages
+baseline = "pghealth-baseline.json" # accepted findings (--pghealth-update-baseline writes it)
 warn_only = false                   # report without failing (or --pghealth-warn)
 json = "pghealth.json"              # JSON report (or --pghealth-json)
 

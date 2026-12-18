@@ -10,6 +10,7 @@ PLACEHOLDERS = {
     "{schema_filter}",
     "{remaining_percent}",
     "{nulls_not_distinct}",
+    "{other_nulls_not_distinct}",
     "{constraint_enforced}",
 }
 
