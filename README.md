@@ -333,3 +333,5 @@ Ivan Vakhrushev and others, under the Apache License 2.0. Each ported file
 keeps its copyright line and says what was changed; see [NOTICE](NOTICE) and
 [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt). The rest of
 pytest-pghealth is under the [MIT License](LICENSE).
+
+Made by [Maciej Zieliński](https://maciejzielinski.dev).
